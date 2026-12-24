@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FinSight RiskTag — Smart B2B Payment Risk & Promise Tracker</title>
+<style>
+:root{--navy:#142b52;--blue:#2c67b0;--bg:#f5f7fb;--ink:#273142;--muted:#718096;--line:#e2e8f0;--red:#c63c41;--amber:#c18422;--green:#278b5d}
+*{box-sizing:border-box}
+body{margin:0;font:15px Arial,sans-serif;background:var(--bg);color:var(--ink)}
+button,input,select{font:inherit}
+.app{display:flex;min-height:100vh}
+.side{width:230px;background:var(--navy);color:white;padding:26px 16px;flex-shrink:0;display:flex;flex-direction:column}
+.brand{font-size:27px;font-weight:bold;margin:0 12px 4px}
+.tag{color:#b9cbea;margin:0 12px 42px;font-size:12px;letter-spacing:2px}
+.nav button{width:100%;text-align:left;background:transparent;color:#e8effb;border:0;padding:14px 12px;border-radius:9px;margin:4px 0;cursor:pointer}
+.nav button.active,.nav button:hover{background:#304e7e}
+.side-footer{margin-top:auto;padding:16px 10px 0}
+.reset-button{background:transparent;color:#dbe7f8;border:1px solid #6f86a8;padding:9px 12px;border-radius:8px;cursor:pointer;font-size:12px}
+.reset-button:hover{background:#304e7e}
+.reset-mobile{display:none}
+.main{padding:28px;width:calc(100% - 230px);max-width:1400px;margin:auto}
+.top{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:18px;margin-bottom:24px;gap:15px}
+.top h1{margin:0;color:var(--navy);font-size:28px}
+.sub{color:var(--muted);margin-top:7px}
+.pill{background:#e8eef8;color:var(--blue);padding:7px 12px;border-radius:20px;font-size:12px;white-space:nowrap}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:20px 0}
+.card,.panel{background:white;border:1px solid var(--line);border-radius:14px;padding:20px;box-shadow:0 2px 8px #142b5208;min-width:0}
+.label{color:var(--muted);font-size:12px}
+.value{font-size:29px;font-weight:bold;margin-top:12px;color:var(--navy)}
+.red{color:var(--red)}.amber{color:var(--amber)}.green{color:var(--green)}
+h2{font-size:19px;color:var(--navy);margin:0 0 15px}
+.btn{background:var(--blue);color:white;border:0;padding:11px 16px;border-radius:8px;cursor:pointer;font-weight:bold}
+.btn:hover{filter:brightness(.94)}
+.btn:focus-visible,.nav button:focus-visible,.filter:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #8bb9ed;outline-offset:2px}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.btn.secondary{background:white;color:var(--blue);border:1px solid var(--blue)}
+.btn.small{padding:8px 11px;font-size:12px}
+.uploadrow{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:18px}
+.note{font-size:12px;color:var(--muted);margin-top:12px}
+.status{font-size:11px;font-weight:bold;padding:6px 9px;border-radius:20px;display:inline-block;white-space:nowrap}
+.high{background:#fdebec;color:var(--red)}.watch{background:#fff4df;color:#9a6814}.on{background:#e4f5ec;color:var(--green)}
+.partial-paid{background:#e4f5ec;color:#176b45;margin-left:5px}
+table{border-collapse:collapse;width:100%;background:white}
+th,td{text-align:left;padding:13px 10px;border-bottom:1px solid var(--line);font-size:13px;vertical-align:middle}
+th{color:var(--muted);font-size:11px;text-transform:uppercase;white-space:nowrap}
+input,select{padding:11px;border:1px solid #cbd5e1;border-radius:8px;background:white;max-width:100%;color:var(--ink)}
+input[type="file"]{padding:8px}
+.field{display:grid;grid-template-columns:180px minmax(150px,1fr);gap:12px;align-items:center;margin:14px 0}
+.field label{color:var(--muted);font-size:13px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.hidden{display:none!important}
+.msg{padding:13px;border-radius:9px;margin-top:12px;background:#e4f5ec;color:#176b45}
+.error{background:#fdebec;color:#9e272d}
+.alert{border:1px solid #efb8bc;border-left:5px solid var(--red);background:#fff7f7;color:#792329;border-radius:10px;padding:17px 18px;margin:0 0 18px}
+.alert h2{color:#9e272d;margin-bottom:8px}
+.alert ul{margin:8px 0;padding-left:22px}
+.alert p{margin:8px 0}
+.alert .btn{margin-top:8px}
+.banner{position:relative;padding:14px 46px 14px 16px;background:#e4f5ec;border:1px solid #b9e2cb;border-radius:10px;color:#176b45;margin-bottom:16px}
+.handoff-banner{padding:13px 16px;background:#eef3f9;border:1px solid #dce5f0;border-radius:10px;color:#43546b;font-size:13px;line-height:1.55;margin-bottom:16px}
+.handoff-banner b{color:var(--navy)}
+.banner button{position:absolute;right:10px;top:8px;border:0;background:transparent;color:inherit;font-size:22px;cursor:pointer;padding:4px 8px}
+.smallmuted{font-size:12px;color:var(--muted);line-height:1.5}
+.filterrow{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}
+.filter{border:1px solid #cbd5e1;background:white;color:#475569;padding:8px 13px;border-radius:20px;cursor:pointer;font-size:13px}
+.filter.active{background:var(--navy);border-color:var(--navy);color:white}
+.tablewrap{width:100%;max-width:100%;min-width:0;overflow-x:auto}
+.detail-title{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.detail-amounts{grid-template-columns:1fr 1fr;margin:12px 0}
+.reason-list{padding-left:22px;line-height:1.7}
+.copyrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.mobileonly{display:none}
+.mobile-header{display:block}
+.menu-toggle{display:none}
+@media(max-width:900px){.cards{grid-template-columns:repeat(2,1fr)}.tablewrap{overflow-x:auto}}
+@media(max-width:800px){.app{display:block;width:100%;min-width:0}.side{width:100%;padding:12px 16px;display:block}.mobile-header{display:flex;align-items:center;justify-content:space-between;gap:12px}.mobile-brand{display:flex;align-items:baseline;gap:8px;min-width:0}.mobile-header .brand{font-size:23px;margin:0}.mobile-header .tag{font-size:11px;letter-spacing:1.5px;margin:0;white-space:nowrap}.menu-toggle{display:inline-flex;align-items:center;gap:7px;background:#304e7e;color:white;border:1px solid #6f86a8;border-radius:8px;padding:9px 12px;font-weight:bold;white-space:nowrap;cursor:pointer}.nav{display:flex;flex-direction:column;gap:2px;max-height:0;overflow:hidden;opacity:0;visibility:hidden;margin-top:0;transition:max-height .25s ease,opacity .2s ease,margin-top .2s ease,visibility .25s}.side.menu-open .nav{max-height:360px;overflow:visible;opacity:1;visibility:visible;margin-top:12px}.nav button{width:100%;white-space:normal;margin:2px 0;padding:13px 12px}.side-footer{display:none}.reset-mobile{display:block;flex-shrink:0;margin:10px 0 2px;padding:13px 12px;width:100%;text-align:left;border:0;border-top:1px solid #526b91;border-radius:0}.main{width:100%;min-width:0;padding:16px}.grid2{grid-template-columns:1fr;min-width:0}.field{grid-template-columns:1fr}}
+@media(max-width:500px){.cards{grid-template-columns:1fr 1fr;gap:9px}.card,.panel{padding:15px}.value{font-size:23px}.top{align-items:flex-start}.pill{font-size:10px}.uploadrow{align-items:stretch}.uploadrow .btn{width:100%}}
+@media(prefers-reduced-motion:reduce){.nav{transition:none}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="mobile-header">
+      <div class="mobile-brand"><div class="brand">FinSight</div><div class="tag">RISKTAG</div></div>
+      <button class="menu-toggle" id="menuToggle" type="button" aria-expanded="false" aria-controls="mainNav">☰ Menu</button>
+    </div>
+    <nav class="nav" id="mainNav" aria-label="Main navigation">
+      <button data-page="overview" class="active">Overview</button>
+      <button data-page="risk">Invoice Risk</button>
+      <button data-page="payment">Promise Tracker</button>
+      <button data-page="owner">Owner Summary</button>
+      <button class="reset-button reset-mobile" id="resetTop" type="button">Reset Demo</button>
+    </nav>
+    <div class="side-footer"><button class="reset-button" id="resetSidebar" type="button">Reset Demo</button></div>
+  </aside>
+  <main class="main">
+    <div class="top">
+      <div><h1 id="title">Upload Dashboard</h1><div class="sub" id="subtitle">Import invoice data and review receivables at a glance.</div></div>
+      <span class="pill">DEMO • MOCK DATA</span>
+    </div>
+
+    <section id="overview" class="page">
+      <div class="cards">
+        <div class="card"><div class="label">TOTAL INVOICES</div><div class="value">19</div></div>
+        <div class="card"><div class="label">HIGH RISK</div><div class="value red" id="highCount">2</div></div>
+        <div class="card"><div class="label">WATCH</div><div class="value amber" id="watchCount">2</div></div>
+        <div class="card"><div class="label">ON-TRACK</div><div class="value green" id="onTrackCount">15</div></div>
+      </div>
+      <div class="panel">
+        <h2>Upload invoice data</h2>
+        <p class="smallmuted">Import an anonymised Tally / Excel outstanding-bills CSV. This demo does not transmit files.</p>
+        <div class="uploadrow">
+          <input type="file" id="csv" accept=".csv" aria-label="Select invoice CSV">
+          <button class="btn" id="analyse">Analyse invoices</button>
+          <button class="btn secondary" id="badcsv">Simulate invalid CSV</button>
+        </div>
+        <div id="uploadmsg" aria-live="polite"></div>
+      </div>
+      <div class="panel" style="margin-top:18px">
+        <h2>Recent invoice snapshot</h2>
+        <div id="mini" class="tablewrap"></div>
+        <p class="note">Showing 6 priority invoices of 19 analysed • Sample data</p>
+      </div>
+    </section>
+
+    <section id="risk" class="page hidden">
+      <div id="analysisBanner" aria-live="polite"></div>
+      <div class="panel">
+        <h2>Invoice risk analysis</h2>
+        <p class="smallmuted">Risk categories are illustrative rule-based demo labels, not validated predictions.</p>
+        <div class="filterrow" role="group" aria-label="Filter invoices by risk">
+          <button class="filter active" data-filter="ALL" aria-pressed="true">All</button>
+          <button class="filter" data-filter="HIGH" aria-pressed="false">High Risk</button>
+          <button class="filter" data-filter="WATCH" aria-pressed="false">Watch</button>
+          <button class="filter" data-filter="ON-TRACK" aria-pressed="false">On-Track</button>
+        </div>
+        <div id="riskTable" class="tablewrap"></div>
+        <p class="note">Showing 6 priority invoices of 19 analysed • Sample data</p>
+      </div>
+    </section>
+
+    <section id="detail" class="page hidden">
+      <div class="grid2">
+        <div class="panel">
+          <div class="detail-title"><h2 id="detailHeading">Invoice risk details</h2><span id="detailBadge"></span></div>
+          <div class="cards detail-amounts">
+            <div class="card"><div class="label">INVOICE AMOUNT</div><div class="value" id="detailAmount">—</div></div>
+            <div class="card"><div class="label">DEMO RISK SIGNAL</div><div id="detailSignal"></div></div>
+          </div>
+          <p><b>Due date:</b> <span id="detailDue">—</span></p>
+          <p><b>Customer:</b> <span id="detailCustomer">—</span></p>
+          <p><b>Outstanding balance:</b> <span id="detailBalance">—</span></p>
+        </div>
+        <div class="panel">
+          <h2>Why is it flagged?</h2>
+          <ul id="detailReasons" class="reason-list"></ul>
+          <p class="smallmuted">These are sample explanations for the prototype, not a real model output.</p>
+          <p><b>Suggested action:</b> <span id="detailAction"></span></p>
+          <div class="copyrow">
+            <button class="btn secondary" id="copyMessage">Copy Polite Check-In Message</button>
+            <span id="copymsg" class="smallmuted" aria-live="polite"></span>
+          </div>
+          <button class="btn" id="recordFromDetail" style="margin-top:14px">Record promise / payment</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="payment" class="page hidden">
+      <div class="grid2">
+        <div class="panel">
+          <h2>Promise-to-pay</h2>
+          <p class="smallmuted">Choose an open invoice and record the date the customer expects to pay.</p>
+          <div class="field"><label for="paymentInvoice">Open invoice</label><select id="paymentInvoice"></select></div>
+          <div class="field"><label>Invoice amount</label><b id="paymentInvoiceAmount">—</b></div>
+          <div class="field"><label>Current balance</label><b id="paymentCurrentBalance">—</b></div>
+          <div class="field"><label for="promise">Promise date</label><input type="date" id="promise"></div>
+          <button class="btn" id="savepromise">Save promise date</button>
+          <div id="promisemsg" aria-live="polite"></div>
+        </div>
+        <div class="panel">
+          <h2>Log partial payment</h2>
+          <p class="smallmuted">Enter a receipt amount and payment details. The remaining balance updates as you type.</p>
+          <div class="field"><label for="paid">Payment received (₹)</label><input type="number" id="paid" value="" min="0" step="0.01" inputmode="decimal"></div>
+          <div class="field"><label for="mode">Payment mode</label><select id="mode"><option>UPI</option><option>NEFT</option><option>Cash</option></select></div>
+          <div class="field"><label for="paydate">Payment date</label><input type="date" id="paydate"></div>
+          <div class="field"><label>Balance after payment</label><b id="balance">—</b></div>
+          <div id="paymentValidation" class="smallmuted" aria-live="polite"></div>
+          <button class="btn" id="savepayment" style="margin-top:12px">Save payment update</button>
+          <div id="paymentmsg" aria-live="polite"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="owner" class="page hidden">
+      <div id="handoffBanner" class="handoff-banner" role="status" aria-live="polite"></div>
+      <div class="cards">
+        <div class="card"><div class="label">EXPECTED COLLECTION</div><div class="value green" id="expected">₹0</div></div>
+        <div class="card"><div class="label">HIGH-RISK EXPOSURE</div><div class="value red" id="highExposure">₹0</div></div>
+        <div class="card"><div class="label">PARTIAL PAYMENT RECEIVED</div><div class="value" id="received">₹0</div></div>
+        <div class="card"><div class="label">UPDATED BALANCE</div><div class="value" id="ownerbalance">₹0</div></div>
+      </div>
+      <div class="panel">
+        <h2>Upcoming cash commitments</h2>
+        <div id="ownerTable" class="tablewrap"></div>
+        <p class="note">Owner view updates after a promise date or partial payment is saved. Sample view includes six priority invoices; 13 more are included in the overview count.</p>
+      </div>
+    </section>
+  </main>
+</div>
+<script>
+const titles={
+  overview:["Upload Dashboard","Import invoice data and review receivables at a glance."],
+  risk:["Invoice Risk Analysis","Prioritise invoices that may need an early follow-up."],
+  detail:["Invoice Risk Details","Understand the reason behind a risk signal."],
+  payment:["Promise & Partial Payment","Record a promise date or reconcile a partial receipt."],
+  owner:["Owner Cash Summary","See expected collections and current exposure."]
+};
+const invoices=[
+  {id:"INV-104",customer:"Party A",amount:80000,due:"2026-12-24",risk:"HIGH",reasons:["This customer has averaged a 9-day delay on past payments.","This bill is about 1.8× the customer's usual order size.","The due date has passed, so an early, polite check-in may help."],action:"Confirm payment timing politely and ask whether any invoice details are needed."},
+  {id:"INV-108",customer:"Party E",amount:72000,due:"2026-12-22",risk:"HIGH",reasons:["This customer has averaged a 12-day delay on past payments.","The invoice is larger than the customer's usual order size.","The due date has passed and the full balance is still open."],action:"Call to confirm the expected payment date and offer to resend the invoice."},
+  {id:"INV-105",customer:"Party B",amount:45000,due:"2026-12-26",risk:"WATCH",reasons:["This customer has averaged a 4-day delay on past payments.","The due date is coming up soon, so a friendly reminder may prevent a delay."],action:"Send a short reminder and confirm the planned payment date."},
+  {id:"INV-109",customer:"Party F",amount:38000,due:"2026-12-29",risk:"WATCH",reasons:["The customer has occasionally paid a few days after the due date.","This invoice is slightly above the customer's typical order size."],action:"Check in before the due date and ask if the invoice has been received."},
+  {id:"INV-106",customer:"Party C",amount:25000,due:"2026-12-30",risk:"ON-TRACK",reasons:["This customer has generally paid on time.","The invoice is close to the customer's usual order size."],action:"No urgent follow-up is needed; continue with the normal reminder schedule."},
+  {id:"INV-107",customer:"Party D",amount:62000,due:"2026-12-31",risk:"ON-TRACK",reasons:["This customer's recent payments have arrived on or before the due date.","The order size is in line with this customer's usual purchases."],action:"Keep the invoice on the regular follow-up schedule."}
+];
+const balances=Object.fromEntries(invoices.map(invoice=>[invoice.id,invoice.amount]));
+const paidTotals=Object.fromEntries(invoices.map(invoice=>[invoice.id,0]));
+const initialRisks=Object.fromEntries(invoices.map(invoice=>[invoice.id,invoice.risk]));
+const promises={};
+let selectedInvoiceId="INV-104";
+let currentFilter="ALL";
+let latestHandoffAction="No promise or payment has been recorded yet.";
+let handoffUpdatedAt="";
+const hiddenOnTrackCount=13;
+const formatINR=value=>"₹"+Number(value||0).toLocaleString("en-IN",{maximumFractionDigits:2});
+function formatDate(value){
+  if(!value)return "—";
+  return new Date(value+"T00:00:00").toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"});
+}
+function escapeHTML(value){
+  return String(value).replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]));
+}
+function invoiceFor(id){return invoices.find(invoice=>invoice.id===id);}
+function statusClass(risk){return risk==="HIGH"?"high":risk==="WATCH"?"watch":"on";}
+function statusLabel(risk){return risk==="HIGH"?"HIGH RISK":risk==="WATCH"?"WATCH":"ON-TRACK";}
+function riskBadges(invoice){
+  return `<span class="status ${statusClass(invoice.risk)}">${statusLabel(invoice.risk)}</span>${invoice.partialPaid?'<span class="status partial-paid">PARTIAL PAID</span>':""}`;
+}
+function renderOverviewCounts(){
+  const counts=invoices.reduce((result,invoice)=>{
+    result[invoice.risk]=(result[invoice.risk]||0)+1;
+    return result;
+  },{});
+  document.getElementById("highCount").textContent=counts.HIGH||0;
+  document.getElementById("watchCount").textContent=counts.WATCH||0;
+  document.getElementById("onTrackCount").textContent=(counts["ON-TRACK"]||0)+hiddenOnTrackCount;
+}
+function renderHandoff(){
+  const updated=handoffUpdatedAt?` <span>(${handoffUpdatedAt})</span>`:"";
+  document.getElementById("handoffBanner").innerHTML=`<b>Last updated from Accountant Desk</b>${updated}<br><span>Latest saved action: ${latestHandoffAction}</span>`;
+}
+function recordHandoff(action){
+  latestHandoffAction=action;
+  handoffUpdatedAt=new Date().toLocaleString("en-IN",{day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit"});
+  renderHandoff();
+}
+const sideNav=document.querySelector(".side");
+const menuToggle=document.getElementById("menuToggle");
+function closeMobileMenu(){
+  sideNav.classList.remove("menu-open");
+  menuToggle.setAttribute("aria-expanded","false");
+  menuToggle.textContent="☰ Menu";
+}
+menuToggle.addEventListener("click",()=>{
+  const isOpen=sideNav.classList.toggle("menu-open");
+  menuToggle.setAttribute("aria-expanded",String(isOpen));
+  menuToggle.textContent=isOpen?"× Close":"☰ Menu";
+});
+function show(page){
+  closeMobileMenu();
+  document.querySelectorAll(".page").forEach(section=>section.classList.add("hidden"));
+  document.getElementById(page).classList.remove("hidden");
+  document.getElementById("title").textContent=titles[page][0];
+  document.getElementById("subtitle").textContent=titles[page][1];
+  const activePage=page==="detail"?"risk":page;
+  document.querySelectorAll(".nav button[data-page]").forEach(button=>button.classList.toggle("active",button.dataset.page===activePage));
+  if(page==="payment")renderPayment();
+  if(page==="owner")renderOwner();
+}
+document.querySelectorAll(".nav button[data-page]").forEach(button=>button.addEventListener("click",()=>show(button.dataset.page)));
+function invoiceTable(list){
+  return `<table><thead><tr><th>Invoice</th><th>Customer</th><th>Amount</th><th>Due date</th><th>Risk</th><th>Action</th></tr></thead><tbody>${list.map(invoice=>`<tr><td>${invoice.id}</td><td>${invoice.customer}</td><td>${formatINR(invoice.amount)}</td><td>${formatDate(invoice.due)}</td><td>${riskBadges(invoice)}</td><td><button class="btn small view-details" data-invoice="${invoice.id}">View details</button></td></tr>`).join("")}</tbody></table>`;
+}
+function renderTables(){
+  document.getElementById("mini").innerHTML=invoiceTable(invoices);
+  const filtered=currentFilter==="ALL"?invoices:invoices.filter(invoice=>invoice.risk===currentFilter);
+  document.getElementById("riskTable").innerHTML=filtered.length?invoiceTable(filtered):'<p class="smallmuted">No invoices match this filter.</p>';
+  renderOverviewCounts();
+}
+document.addEventListener("click",event=>{
+  const button=event.target.closest(".view-details");
+  if(button)openDetails(button.dataset.invoice);
+});
+document.querySelectorAll(".filter").forEach(button=>button.addEventListener("click",()=>{
+  currentFilter=button.dataset.filter;
+  document.querySelectorAll(".filter").forEach(filter=>{
+    const active=filter===button;
+    filter.classList.toggle("active",active);
+    filter.setAttribute("aria-pressed",String(active));
+  });
+  renderTables();
+}));
+function openDetails(id){
+  selectedInvoiceId=id;
+  renderDetail();
+  show("detail");
+}
+function renderDetail(){
+  const invoice=invoiceFor(selectedInvoiceId);
+  if(!invoice)return;
+  document.getElementById("detailHeading").textContent=`Invoice ${invoice.id} • ${invoice.customer}`;
+  document.getElementById("detailBadge").innerHTML=riskBadges(invoice);
+  document.getElementById("detailAmount").textContent=formatINR(invoice.amount);
+  document.getElementById("detailSignal").innerHTML=riskBadges(invoice);
+  document.getElementById("detailDue").textContent=formatDate(invoice.due);
+  document.getElementById("detailCustomer").textContent=invoice.customer;
+  document.getElementById("detailBalance").textContent=formatINR(balances[invoice.id]);
+  const reasons=invoice.partialPaid
+    ?[...invoice.reasons.filter(reason=>!reason.includes("full balance is still open")).slice(0,2),"A partial payment has been recorded; some balance remains."]
+    :invoice.reasons;
+  document.getElementById("detailReasons").innerHTML=reasons.map(reason=>`<li>${reason}</li>`).join("");
+  document.getElementById("detailAction").textContent=invoice.action;
+  document.getElementById("copymsg").textContent="";
+  const recordButton=document.getElementById("recordFromDetail");
+  recordButton.disabled=balances[invoice.id]<=0;
+  recordButton.textContent=balances[invoice.id]<=0?"Invoice fully paid":"Record promise / payment";
+}
+document.getElementById("recordFromDetail").addEventListener("click",()=>{
+  const invoice=invoiceFor(selectedInvoiceId);
+  if(!invoice||balances[invoice.id]<=0)return;
+  show("payment");
+});
+document.getElementById("copyMessage").addEventListener("click",async()=>{
+  const invoice=invoiceFor(selectedInvoiceId);
+  if(!invoice)return;
+  const message=`Hi ${invoice.customer}, hope you are doing well. Just checking in about invoice ${invoice.id} for ${formatINR(invoice.amount)}, due ${formatDate(invoice.due)}. Could you please share a convenient expected payment date? Let me know if you need me to resend any details. Thank you!`;
+  const confirmation=document.getElementById("copymsg");
+  try{
+    await navigator.clipboard.writeText(message);
+    confirmation.textContent="Copied!";
+  }catch(error){
+    const temporary=document.createElement("textarea");
+    temporary.value=message;
+    temporary.setAttribute("readonly","");
+    temporary.style.position="fixed";
+    temporary.style.opacity="0";
+    document.body.appendChild(temporary);
+    temporary.select();
+    const copied=document.execCommand("copy");
+    temporary.remove();
+    confirmation.textContent=copied?"Copied!":"Unable to copy. Please copy the message manually.";
+  }
+});
+document.getElementById("analyse").addEventListener("click",()=>{
+  const file=document.getElementById("csv").files[0];
+  document.getElementById("uploadmsg").innerHTML="";
+  const selected=file?` Selected file: <b>${escapeHTML(file.name)}</b>.`:"";
+  document.getElementById("analysisBanner").innerHTML=`<div class="banner" role="status"><b>Demo analysis complete.</b>${selected} Review the sample risk list. <button type="button" aria-label="Dismiss analysis confirmation" id="dismissBanner">×</button></div>`;
+  show("risk");
+  document.getElementById("dismissBanner").addEventListener("click",()=>document.getElementById("analysisBanner").innerHTML="");
+});
+document.getElementById("badcsv").addEventListener("click",()=>{
+  document.getElementById("uploadmsg").innerHTML='<div class="alert" role="alert"><h2>Upload needs a few required columns</h2><p>The demo CSV is missing these required columns:</p><ul><li>Invoice ID</li><li>Customer</li><li>Amount</li><li>Due Date</li><li>Outstanding Balance</li></ul><p>Add these column headers to your CSV, then choose the file and analyse again.</p><button class="btn" id="retryCsv">Retry / Clear Error</button></div>';
+  document.getElementById("retryCsv").addEventListener("click",()=>{
+    document.getElementById("uploadmsg").innerHTML="";
+    document.getElementById("csv").focus();
+  });
+});
+document.getElementById("csv").addEventListener("change",()=>{
+  if(document.getElementById("uploadmsg").querySelector(".alert"))document.getElementById("uploadmsg").innerHTML="";
+});
+function openInvoices(){return invoices.filter(invoice=>balances[invoice.id]>0);}
+function renderPayment(){
+  const select=document.getElementById("paymentInvoice");
+  const available=openInvoices();
+  if(!available.some(invoice=>invoice.id===selectedInvoiceId))selectedInvoiceId=available.length?available[0].id:"";
+  select.innerHTML=available.map(invoice=>`<option value="${invoice.id}">${invoice.id} • ${invoice.customer} • ${formatINR(balances[invoice.id])} remaining</option>`).join("");
+  select.disabled=available.length===0;
+  if(available.length)select.value=selectedInvoiceId;
+  document.getElementById("savepromise").disabled=available.length===0;
+  document.getElementById("savepayment").disabled=available.length===0;
+  if(!available.length){
+    document.getElementById("paymentInvoiceAmount").textContent="No open invoices";
+    document.getElementById("paymentCurrentBalance").textContent="—";
+    document.getElementById("balance").textContent="—";
+    document.getElementById("paymentValidation").textContent="All sample invoices are fully paid.";
+    return;
+  }
+  const invoice=invoiceFor(selectedInvoiceId);
+  document.getElementById("paymentInvoiceAmount").textContent=formatINR(invoice.amount);
+  document.getElementById("paymentCurrentBalance").textContent=formatINR(balances[invoice.id]);
+  document.getElementById("promise").value=promises[invoice.id]||"";
+  document.getElementById("paid").max=String(balances[invoice.id]);
+  document.getElementById("paid").value="";
+  document.getElementById("paydate").value=new Date().toISOString().slice(0,10);
+  document.getElementById("balance").textContent=formatINR(balances[invoice.id]);
+  document.getElementById("paymentValidation").textContent="";
+  document.getElementById("promisemsg").innerHTML="";
+  document.getElementById("paymentmsg").innerHTML="";
+}
+document.getElementById("paymentInvoice").addEventListener("change",event=>{
+  selectedInvoiceId=event.target.value;
+  renderPayment();
+});
+document.getElementById("promise").addEventListener("input",()=>{document.getElementById("promisemsg").innerHTML="";});
+document.getElementById("savepromise").addEventListener("click",()=>{
+  const invoice=invoiceFor(selectedInvoiceId);
+  const date=document.getElementById("promise").value;
+  if(!invoice||!date){
+    document.getElementById("promisemsg").innerHTML='<div class="msg error" role="alert">Select an open invoice and enter a promise date before saving.</div>';
+    return;
+  }
+  promises[invoice.id]=date;
+  document.getElementById("promisemsg").innerHTML=`<div class="msg" role="status">Promise date saved for ${invoice.id}. Owner Summary is up to date.</div>`;
+  recordHandoff(`Promise date ${formatDate(date)} saved for ${invoice.id}.`);
+  renderOwner();
+});
+function paymentInputState(){
+  const invoice=invoiceFor(selectedInvoiceId);
+  const input=document.getElementById("paid");
+  const amount=input.value===""?NaN:Number(input.value);
+  const remaining=invoice?balances[invoice.id]:0;
+  const valid=Number.isFinite(amount)&&amount>0&&amount<=remaining;
+  document.getElementById("balance").textContent=formatINR(valid?remaining-amount:remaining);
+  const message=amount<0?"Payment cannot be negative.":amount>remaining?`Payment cannot exceed the current balance of ${formatINR(remaining)}.`:amount===0?"Enter a payment greater than ₹0.":"";
+  document.getElementById("paymentValidation").textContent=message;
+  input.setAttribute("aria-invalid",String(input.value!==""&&!valid));
+  return {invoice,amount,valid};
+}
+document.getElementById("paid").addEventListener("input",paymentInputState);
+document.getElementById("savepayment").addEventListener("click",()=>{
+  const {invoice,amount,valid}=paymentInputState();
+  if(!invoice||!valid){
+    document.getElementById("paymentmsg").innerHTML='<div class="msg error" role="alert">Enter a valid payment amount above ₹0 and no greater than the current invoice balance.</div>';
+    return;
+  }
+  const previousBalance=balances[invoice.id];
+  const paymentMode=document.getElementById("mode").value;
+  balances[invoice.id]=Math.max(0,balances[invoice.id]-amount);
+  paidTotals[invoice.id]+=amount;
+  if(amount<previousBalance){
+    invoice.partialPaid=true;
+    if(invoice.risk==="HIGH")invoice.risk="WATCH";
+  }
+  document.getElementById("paymentmsg").innerHTML=`<div class="msg" role="status">${formatINR(amount)} received by ${paymentMode} for ${invoice.id}. Remaining balance: ${formatINR(balances[invoice.id])}.</div>`;
+  recordHandoff(`${amount<previousBalance?"Partial ":""}${paymentMode} receipt of ${formatINR(amount)} saved for ${invoice.id}.`);
+  document.getElementById("paid").value="";
+  document.getElementById("paid").setAttribute("aria-invalid","false");
+  document.getElementById("balance").textContent=formatINR(balances[invoice.id]);
+  document.getElementById("paymentCurrentBalance").textContent=formatINR(balances[invoice.id]);
+  document.getElementById("paid").max=String(balances[invoice.id]);
+  renderTables();
+  renderDetail();
+  renderOwner();
+  if(balances[invoice.id]===0){
+    selectedInvoiceId=openInvoices().length?openInvoices()[0].id:"";
+    renderPayment();
+    document.getElementById("paymentmsg").innerHTML=`<div class="msg" role="status">${invoice.id} is fully paid. The open-invoice list and Owner Summary have been updated.</div>`;
+  }
+});
+function renderOwner(){
+  const remainingTotal=invoices.reduce((sum,invoice)=>sum+balances[invoice.id],0);
+  const expectedTotal=invoices.reduce((sum,invoice)=>sum+((invoice.risk==="ON-TRACK"||promises[invoice.id]?balances[invoice.id]:0)+paidTotals[invoice.id]),0);
+  const highTotal=invoices.filter(invoice=>invoice.risk==="HIGH").reduce((sum,invoice)=>sum+balances[invoice.id],0);
+  const receivedTotal=Object.values(paidTotals).reduce((sum,amount)=>sum+amount,0);
+  document.getElementById("expected").textContent=formatINR(expectedTotal);
+  document.getElementById("highExposure").textContent=formatINR(highTotal);
+  document.getElementById("received").textContent=formatINR(receivedTotal);
+  document.getElementById("ownerbalance").textContent=formatINR(remainingTotal);
+  renderHandoff();
+  document.getElementById("ownerTable").innerHTML=`<table><thead><tr><th>Invoice / customer</th><th>Expected date</th><th>Amount remaining</th><th>Status</th></tr></thead><tbody>${invoices.map(invoice=>{
+    const remaining=balances[invoice.id];
+    const status=remaining===0?'<span class="status on">PAID</span>':`${promises[invoice.id]?'<span class="status watch">PROMISED</span>':`<span class="status ${statusClass(invoice.risk)}">${statusLabel(invoice.risk)}</span>`}${invoice.partialPaid?'<span class="status partial-paid">PARTIAL PAID</span>':""}`;
+    return `<tr><td>${invoice.customer} • ${invoice.id}</td><td>${promises[invoice.id]?formatDate(promises[invoice.id]):formatDate(invoice.due)}</td><td>${formatINR(remaining)}</td><td>${status}</td></tr>`;
+  }).join("")}</tbody></table>`;
+}
+function resetDemo(){
+  invoices.forEach(invoice=>{
+    balances[invoice.id]=invoice.amount;
+    paidTotals[invoice.id]=0;
+    invoice.risk=initialRisks[invoice.id];
+    invoice.partialPaid=false;
+    delete promises[invoice.id];
+  });
+  selectedInvoiceId="INV-104";
+  currentFilter="ALL";
+  latestHandoffAction="No promise or payment has been recorded yet.";
+  handoffUpdatedAt="";
+  document.querySelectorAll(".filter").forEach(button=>{
+    const active=button.dataset.filter==="ALL";
+    button.classList.toggle("active",active);
+    button.setAttribute("aria-pressed",String(active));
+  });
+  document.getElementById("csv").value="";
+  document.getElementById("uploadmsg").innerHTML="";
+  document.getElementById("analysisBanner").innerHTML="";
+  document.getElementById("promisemsg").innerHTML="";
+  document.getElementById("paymentmsg").innerHTML="";
+  document.getElementById("copymsg").textContent="";
+  document.getElementById("paid").value="";
+  document.getElementById("mode").value="UPI";
+  document.getElementById("paid").setAttribute("aria-invalid","false");
+  renderTables();
+  renderDetail();
+  renderOwner();
+  show("overview");
+}
+document.getElementById("resetSidebar").addEventListener("click",resetDemo);
+document.getElementById("resetTop").addEventListener("click",resetDemo);
+renderTables();
+renderOwner();
+renderPayment();
+</script>
+</body>
+</html>
