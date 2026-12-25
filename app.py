@@ -51,6 +51,7 @@ from finsight.database import (
     get_db_path,
 )
 from finsight.intelligence import (
+    build_customer_360_profile,
     build_explained_priority_queue,
     build_risk_heatmap_matrix,
     compute_business_performance_score,
@@ -1004,60 +1005,177 @@ def page_customer_360(db: FinSightDatabase, state: dict[str, Any]) -> None:
 
     _render_topbar(
         "Customer 360° Profile",
-        "Complete customer intelligence: invoice ledger, payment timeline, delay profile, risk tier, and actions.",
+        "Deep financial intelligence per customer: totals, aging, partial payments, trends, promises, and insights.",
         [_mode_pill(state), (f"{len({i['customer'] for i in invoices})} CUSTOMERS", "")],
     )
     if not invoices:
-        st.info("No customers in the current view.")
+        st.info("No customers in the current view. Switch Data Mode in the sidebar or import records in **Data Management**.")
         return
 
     cust_df = compute_customer_analytics(invoices)
-    selected_cust = st.selectbox("Select Customer Profile", cust_df["Customer"].tolist())
+    selected_cust = st.selectbox(
+        "Select Customer",
+        cust_df["Customer"].tolist(),
+        format_func=lambda name: (
+            f"{name} · {cust_df.loc[cust_df['Customer'] == name, 'Risk Tier'].iloc[0]} "
+            f"({format_inr(cust_df.loc[cust_df['Customer'] == name, 'Outstanding Balance'].iloc[0], cur)} open)"
+        ),
+    )
     profiles = {p["name"]: p for p in db.list_customers()}
-    prof = profiles.get(selected_cust, {})
-    row = cust_df[cust_df["Customer"] == selected_cust].iloc[0]
     c_invs = [i for i in invoices if i["customer"] == selected_cust]
     c_ids = {i["id"] for i in c_invs}
     c_pays = [p for p in state["payments"] if p["invoice_id"] in c_ids]
     c_proms = [pr for pr in state["promises"] if pr["invoice_id"] in c_ids]
 
+    c360 = build_customer_360_profile(
+        selected_cust,
+        c_invs,
+        c_pays,
+        c_proms,
+        profiles.get(selected_cust),
+        reference_date=date.today(),
+    )
+    prof = c360["profile"]
+
+    # Identity & Contact Header Card
+    email_txt = prof["contact_email"] or "Not recorded"
+    phone_txt = prof["contact_phone"] or "Not recorded"
+    notes_txt = prof["notes"] or "No account notes yet."
+    delay_txt = "N/A" if c360["avg_past_delay_days"] is None else f"{c360['avg_past_delay_days']:.1f} days"
     st.markdown(
-        render_kpi_grid_html([
-            ("Outstanding Balance", format_inr(row["Outstanding Balance"], cur), f"Of {format_inr(row['Total Billed'], cur)} billed", "c-red" if row["Risk Tier"] == "High Risk" else "c-blue", "💰"),
-            ("Invoices", str(int(row["Total Invoices"])), f"{int(row['Open Invoices'])} open · {int(row['Overdue Invoices'])} overdue", "c-cyan", "🧾"),
-            ("Avg Payment Delay", "N/A" if pd.isna(row["Avg Past Delay Days"]) else f"{row['Avg Past Delay Days']:.1f} days", f"Collection rate: {row['Collection Rate %']:.1f}%", "c-amber", "⏱️"),
-            ("Risk Classification", str(row["Risk Tier"]), f"Avg Score: {row['Avg Risk Score']:.1f}/100", "c-red" if row["Risk Tier"] == "High Risk" else ("c-amber" if row["Risk Tier"] == "Medium Risk" else "c-green"), "🛡️"),
-        ], cols=4),
+        f'<div class="fs-card">'
+        f'<div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:0.7rem;">'
+        f'<div><h3 style="font-size:1.18rem;margin:0;">{esc(selected_cust)}</h3>'
+        f'<p style="margin-top:0.25rem;">📧 {esc(email_txt)} &nbsp;·&nbsp; 📞 {esc(phone_txt)} &nbsp;·&nbsp; '
+        f'Avg Delay: <b>{esc(delay_txt)}</b></p>'
+        f'<p style="margin-top:0.2rem;font-size:0.79rem;opacity:0.85;">📝 {esc(notes_txt)}</p></div>'
+        f'<div style="text-align:right;">{render_badge_html(c360["risk_tier"])}'
+        f'<div style="font-size:0.76rem;margin-top:0.35rem;opacity:0.8;">Avg Score: <b>{c360["avg_risk_score"]:.1f}/100</b> (Peak: {c360["max_risk_score"]})</div></div>'
+        f'</div></div>',
         unsafe_allow_html=True,
     )
 
-    l_col, r_col = st.columns([1.0, 1.15])
-    with l_col:
-        with st.form("cust360_form"):
-            st.markdown(f"**Contact & Notes — {selected_cust}**")
-            email = st.text_input("Email", value=prof.get("contact_email", ""))
-            phone = st.text_input("Phone", value=prof.get("contact_phone", ""))
-            notes = st.text_area("Account Notes", value=prof.get("notes", ""), height=80)
-            if st.form_submit_button("Save Profile", type="primary"):
-                db.update_customer_profile(selected_cust, email=email, phone=phone, notes=notes)
-                db.log_activity("Updated customer profile", f"Saved contact details for {selected_cust}", category="CUSTOMER", entity_id=selected_cust)
-                st.success("Profile saved!"); st.rerun()
-        st.download_button(
+    # 5-Card Executive KPI Row
+    risk_color = "c-red" if c360["risk_tier"] == "High Risk" else ("c-amber" if c360["risk_tier"] == "Medium Risk" else "c-green")
+    st.markdown(
+        render_kpi_grid_html([
+            ("Total Invoice Amount", format_inr(c360["total_billed"], cur), f"{c360['total_invoices']} total invoice(s)", "c-blue", "🧾"),
+            ("Total Outstanding", format_inr(c360["total_outstanding"], cur), f"{c360['pending_count']} pending · {c360['partial_invoice_count']} partial", "c-red" if c360["overdue_count"] else "c-cyan", "💰"),
+            ("Total Paid", format_inr(c360["total_paid"], cur), f"Collection rate: {c360['collection_rate_pct']:.1f}%", "c-green", "✅"),
+            ("Overdue Invoices", str(c360["overdue_count"]), f"{format_inr(c360['overdue_amount'], cur)} overdue ({c360['overdue_share_pct']:.1f}%)", "c-red" if c360["overdue_count"] else "c-green", "⏰"),
+            ("Risk Score (0–100)", f"{c360['avg_risk_score']:.0f} / 100", c360["risk_tier"], risk_color, "🛡️"),
+        ], cols=5),
+        unsafe_allow_html=True,
+    )
+
+    # Interactive Charts Row: Payment History & Trends + Customer Invoice Aging
+    ch1, ch2 = st.columns([1.15, 1.0])
+    with ch1:
+        pt_df = c360["payment_trend_df"]
+        if not pt_df.empty:
+            fig_pt = go.Figure()
+            fig_pt.add_trace(go.Bar(x=pt_df["Month"], y=pt_df["Invoice Due"], name="Invoice Due", marker_color="#3b82f6"))
+            fig_pt.add_trace(go.Bar(x=pt_df["Month"], y=pt_df["Payments Received"], name="Payments Received (Logged)", marker_color="#10b981"))
+            fig_pt.update_layout(barmode="group")
+            style_plotly(fig_pt, theme_mode=theme, height=290, title="Customer Payment History & Monthly Trends")
+            st.plotly_chart(fig_pt, width="stretch")
+        else:
+            st.info("No dated invoice or payment history available to chart yet.")
+        if c360["receipts_df"].empty:
+            st.caption("No logged receipts in the payments table yet — bars reflect invoice due amounts only.")
+
+    with ch2:
+        ag_df = c360["aging_df"]
+        fig_ag = px.bar(
+            ag_df,
+            x="Aging Bucket",
+            y="Outstanding Balance",
+            text="Invoices",
+            color="Aging Bucket",
+            color_discrete_sequence=["#10b981", "#f59e0b", "#f97316", "#ef4444", "#991b1b"],
+        )
+        fig_ag.update_traces(texttemplate="%{text} inv", textposition="outside")
+        fig_ag.update_layout(showlegend=False)
+        style_plotly(fig_ag, theme_mode=theme, height=290, title="Customer Invoice Aging (0–30 / 31–60 / 61–90 / 90+)")
+        st.plotly_chart(fig_ag, width="stretch")
+
+    # Customer-Specific Financial Insights
+    st.markdown('<div class="fs-section-title">💡 Customer-Specific Financial Insights</div>', unsafe_allow_html=True)
+    ins_left, ins_right = st.columns([1.3, 1.0])
+    with ins_left:
+        sev_cls = {"high": "fs-alert", "warn": "fs-alert fs-alert-warn", "ok": "fs-alert fs-alert-ok", "info": "fs-alert fs-alert-info"}
+        for item in c360["insights"]:
+            cls = sev_cls.get(item["severity"], "fs-alert fs-alert-info")
+            st.markdown(f'<div class="{cls}"><b>{esc(item["title"])}:</b> {esc(item["text"])}</div>', unsafe_allow_html=True)
+    with ins_right:
+        st.markdown(
+            f'<div class="fs-card"><h3>Suggested Follow-Up Action</h3>'
+            f'<p>{esc(c360["recommended_action"])}</p>'
+            f'<p style="margin-top:0.55rem;font-size:0.78rem;"><b>Promises:</b> {c360["promise_summary"]["active"]} active · '
+            f'{c360["promise_summary"]["broken"]} missed · {c360["promise_summary"]["settled"]} settled</p></div>',
+            unsafe_allow_html=True,
+        )
+        if st.download_button(
             f"📄 Download {selected_cust} 360° PDF",
             data=build_customer_risk_pdf(selected_cust, c_invs, prof, c_pays, company_name=state["company_name"]),
             file_name=f"finsight-customer360-{selected_cust.replace(' ', '_').lower()}.pdf",
-            mime="application/pdf", width="stretch",
-        )
-        # All-customers scatter comparison
-        fig_sc = px.scatter(cust_df, x="Avg Risk Score", y="Outstanding Balance", size="Total Billed", color="Risk Tier", hover_name="Customer", color_discrete_map={"High Risk": "#ef4444", "Medium Risk": "#f59e0b", "Low Risk": "#10b981", "Settled": "#3b82f6"})
-        style_plotly(fig_sc, theme_mode=theme, height=270, title="Portfolio Position (Risk vs Exposure)")
-        st.plotly_chart(fig_sc, width="stretch")
+            mime="application/pdf",
+            width="stretch",
+            type="primary",
+        ):
+            db.log_activity("Generated Customer 360° PDF", f"Customer {selected_cust}", category="REPORT", entity_id=selected_cust)
 
-    with r_col:
-        st.markdown("**Invoice History**")
-        st.dataframe(_invoice_df(c_invs)[["Invoice ID", "Amount", "Outstanding", "Due Date", "Risk Tag", "Score", "Promise Date"]], width="stretch", hide_index=True)
-        st.markdown("**Payment History Timeline**")
-        if c_pays:
+    # Detailed Tabbed Sub-Ledgers
+    t_all, t_pend, t_pay, t_prom = st.tabs([
+        f"🧾 All Invoices ({c360['total_invoices']})",
+        f"⏰ Pending & Overdue ({c360['pending_count']})",
+        f"💳 Partial & Payment History ({len(c360['receipts_df'])})",
+        f"📅 Promises & Contact ({c360['promise_summary']['total']})",
+    ])
+
+    with t_all:
+        st.dataframe(
+            _invoice_df(c_invs),
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "Amount": st.column_config.NumberColumn(format=f"{cur}%.0f"),
+                "Outstanding": st.column_config.NumberColumn(format=f"{cur}%.0f"),
+                "Score": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d/100"),
+            },
+        )
+
+    with t_pend:
+        if not c360["pending_invoices"]:
+            st.success("No pending or overdue invoices — this customer is fully settled!")
+        else:
+            if c360["overdue_invoices"]:
+                st.markdown(f"**Overdue Invoices ({c360['overdue_count']}):**")
+                st.dataframe(_invoice_df(c360["overdue_invoices"]), width="stretch", hide_index=True)
+            st.markdown(f"**All Pending Open Invoices ({c360['pending_count']}):**")
+            st.dataframe(_invoice_df(c360["pending_invoices"]), width="stretch", hide_index=True)
+
+    with t_pay:
+        if c360["partial_invoices"]:
+            st.markdown(f"**Invoices with Partial Payment Applied ({c360['partial_invoice_count']}):**")
+            st.dataframe(
+                pd.DataFrame([
+                    {
+                        "Invoice ID": i["id"],
+                        "Amount": i["amount"],
+                        "Paid Amount": i["paid_amount"],
+                        "Remaining": i["outstanding_balance"],
+                        "Paid %": round(float(i["paid_amount"]) / float(i["amount"]) * 100.0, 1) if float(i["amount"]) > 0 else 0.0,
+                        "Risk Tag": i["risk"],
+                    }
+                    for i in c360["partial_invoices"]
+                ]),
+                width="stretch",
+                hide_index=True,
+            )
+        if not c360["receipts_df"].empty:
+            st.markdown(f"**Logged Payment Receipts ({len(c360['receipts_df'])} — Total: {format_inr(c360['logged_payments_total'], cur)}):**")
+            st.dataframe(c360["receipts_df"], width="stretch", hide_index=True)
             items_html = "".join(
                 f'<div class="fs-tl-item"><span class="fs-tl-dot"></span>'
                 f'<div class="fs-tl-title">{esc(format_inr(p["amount"], cur))} via {esc(p["mode"])} ({esc(p["invoice_id"])})</div>'
@@ -1066,10 +1184,33 @@ def page_customer_360(db: FinSightDatabase, state: dict[str, Any]) -> None:
             )
             st.markdown(f'<div class="fs-card"><div class="fs-timeline">{items_html}</div></div>', unsafe_allow_html=True)
         else:
-            st.caption("No payment receipts recorded for this customer yet.")
-        if c_proms:
-            st.markdown("**Promise Commitments**")
-            st.dataframe(pd.DataFrame(c_proms)[["invoice_id", "promise_date", "status", "note"]], width="stretch", hide_index=True)
+            st.info("No individual payment receipts logged for this customer yet.")
+
+    with t_prom:
+        p1, p2 = st.columns([1.0, 1.15])
+        with p1:
+            with st.form("cust360_form"):
+                st.markdown(f"**Edit Contact & Notes — {selected_cust}**")
+                email = st.text_input("Email", value=prof["contact_email"])
+                phone = st.text_input("Phone", value=prof["contact_phone"])
+                notes = st.text_area("Account Notes", value=prof["notes"], height=85)
+                if st.form_submit_button("Save Profile", type="primary"):
+                    db.update_customer_profile(selected_cust, email=email, phone=phone, notes=notes)
+                    db.log_activity("Updated customer profile", f"Saved contact details for {selected_cust}", category="CUSTOMER", entity_id=selected_cust)
+                    st.success("Profile saved!"); st.rerun()
+        with p2:
+            st.markdown("**Promise-to-Pay History**")
+            if c_proms:
+                st.dataframe(pd.DataFrame(c_proms)[["invoice_id", "promise_date", "status", "note", "created_at"]], width="stretch", hide_index=True)
+            else:
+                st.caption("No promise-to-pay dates recorded for this customer yet.")
+            fig_sc = px.scatter(
+                cust_df, x="Avg Risk Score", y="Outstanding Balance", size="Total Billed",
+                color="Risk Tier", hover_name="Customer",
+                color_discrete_map={"High Risk": "#ef4444", "Medium Risk": "#f59e0b", "Low Risk": "#10b981", "Settled": "#3b82f6"},
+            )
+            style_plotly(fig_sc, theme_mode=theme, height=250, title="Portfolio Position (Risk vs Exposure)")
+            st.plotly_chart(fig_sc, width="stretch")
 
 
 # ---------------- Page 7: Payment Tracking & Collection Priority Engine ----------------

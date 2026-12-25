@@ -488,3 +488,250 @@ def build_explained_priority_queue(enriched_invoices: list[dict[str, Any]]) -> p
             "Recommended Action": inv["action"],
         })
     return pd.DataFrame(rows)
+
+
+# ---------------- 8. Customer 360° Financial Intelligence Profile ----------------
+
+def build_customer_360_profile(
+    customer_name: str,
+    customer_invoices: list[dict[str, Any]],
+    customer_payments: list[dict[str, Any]] | None = None,
+    customer_promises: list[dict[str, Any]] | None = None,
+    customer_record: dict[str, Any] | None = None,
+    *,
+    reference_date: date | None = None,
+) -> dict[str, Any]:
+    """Build a read-only Customer 360° financial profile strictly from real records.
+
+    Never invents metrics or mutates database state. Safely handles customers with
+    zero payments, missing optional fields, multiple invoices, partial payments,
+    overdue balances, and promise-to-pay records.
+    """
+    ref = reference_date or date.today()
+    invs = list(customer_invoices or [])
+    pays = list(customer_payments or [])
+    proms = list(customer_promises or [])
+    profile = dict(customer_record or {})
+    inv_map = {str(i["id"]): i for i in invs}
+
+    total_billed = round(sum(float(i.get("amount") or 0.0) for i in invs), 2)
+    total_outstanding = round(sum(float(i.get("outstanding_balance") or 0.0) for i in invs), 2)
+    total_paid = round(sum(float(i.get("paid_amount") or 0.0) for i in invs), 2)
+    collection_rate = round(total_paid / total_billed * 100.0, 1) if total_billed > 0 else 0.0
+
+    pending_invs = [i for i in invs if float(i.get("outstanding_balance") or 0.0) > 0]
+    overdue_invs = [i for i in pending_invs if bool(i.get("is_overdue"))]
+    settled_invs = [i for i in invs if float(i.get("outstanding_balance") or 0.0) <= 0]
+    partial_invs = [
+        i for i in invs
+        if 0 < float(i.get("outstanding_balance") or 0.0) < float(i.get("amount") or 0.0)
+    ]
+
+    overdue_amount = round(sum(float(i.get("outstanding_balance") or 0.0) for i in overdue_invs), 2)
+    overdue_share_pct = round(overdue_amount / total_outstanding * 100.0, 1) if total_outstanding > 0 else 0.0
+
+    scores = [float(i.get("score") or 0.0) for i in invs]
+    avg_score = round(sum(scores) / len(scores), 1) if scores else 0.0
+    max_score = int(round(max(scores))) if scores else 0
+    high_cnt = sum(1 for i in invs if i.get("risk") == "HIGH")
+    watch_cnt = sum(1 for i in invs if i.get("risk") == "WATCH")
+
+    if high_cnt > 0 or avg_score >= 55:
+        risk_tier = "High Risk"
+    elif watch_cnt > 0 or avg_score >= 20:
+        risk_tier = "Medium Risk"
+    elif invs and total_outstanding == 0:
+        risk_tier = "Settled"
+    else:
+        risk_tier = "Low Risk"
+
+    delays = [float(i["avg_past_delay_days"]) for i in invs if i.get("avg_past_delay_days") not in (None, "")]
+    avg_delay = round(sum(delays) / len(delays), 1) if delays else None
+    ratios = [float(i["order_size_ratio"]) for i in invs if i.get("order_size_ratio") not in (None, "")]
+    max_ratio = round(max(ratios), 2) if ratios else None
+
+    # Customer-level standard aging
+    aging_df = compute_standard_aging(invs, reference_date=ref)
+
+    # Annotate logged payment receipts (partial vs full)
+    logged_payments_total = round(sum(float(p.get("amount") or 0.0) for p in pays), 2)
+    receipts_enriched: list[dict[str, Any]] = []
+    for p in pays:
+        iid = str(p.get("invoice_id") or "")
+        parent = inv_map.get(iid, {})
+        parent_amt = float(parent.get("amount") or 0.0)
+        p_amt = float(p.get("amount") or 0.0)
+        if parent_amt > 0 and p_amt >= parent_amt - 0.01:
+            p_type = "Full Settlement"
+        else:
+            p_type = "Partial Payment"
+        receipts_enriched.append({
+            "Payment ID": p.get("id"),
+            "Invoice ID": iid,
+            "Payment Date": str(p.get("payment_date") or ""),
+            "Amount": round(p_amt, 2),
+            "Type": p_type,
+            "Mode": str(p.get("mode") or "—"),
+            "Reference": str(p.get("reference") or "—"),
+            "Logged At": str(p.get("created_at") or ""),
+        })
+
+    # Monthly payment vs due trends for this customer
+    months: dict[str, dict[str, float]] = {}
+    for inv in invs:
+        mk = str(inv.get("due_date") or "")[:7]
+        if len(mk) == 7:
+            m = months.setdefault(mk, {"Invoice Due": 0.0, "Payments Received": 0.0})
+            m["Invoice Due"] += float(inv.get("amount") or 0.0)
+    for p in pays:
+        mk = str(p.get("payment_date") or "")[:7]
+        if len(mk) == 7:
+            m = months.setdefault(mk, {"Invoice Due": 0.0, "Payments Received": 0.0})
+            m["Payments Received"] += float(p.get("amount") or 0.0)
+    payment_trend_df = pd.DataFrame([
+        {"Month": k, "Invoice Due": round(v["Invoice Due"], 2), "Payments Received": round(v["Payments Received"], 2)}
+        for k, v in sorted(months.items())
+    ]) if months else pd.DataFrame()
+
+    # Promise-to-pay summary
+    active_proms = [pr for pr in proms if str(pr.get("status") or "").upper() == "ACTIVE"]
+    broken_proms = [i for i in pending_invs if bool(i.get("is_broken_promise"))]
+    promise_summary = {
+        "total": len(proms),
+        "active": len(active_proms),
+        "broken": len(broken_proms),
+        "settled": sum(1 for pr in proms if str(pr.get("status") or "").upper() == "SETTLED"),
+        "replaced": sum(1 for pr in proms if str(pr.get("status") or "").upper() == "REPLACED"),
+    }
+
+    # Customer-specific, strictly evidence-based financial insights
+    insights: list[dict[str, str]] = []
+    if overdue_invs:
+        insights.append({
+            "severity": "high",
+            "title": "Overdue Exposure",
+            "text": (
+                f"{len(overdue_invs)} invoice(s) overdue totaling {format_inr(overdue_amount)} "
+                f"({overdue_share_pct:.1f}% of open balance). Prioritize immediate follow-up."
+            ),
+        })
+    if broken_proms:
+        insights.append({
+            "severity": "high",
+            "title": "Missed Promise-to-Pay",
+            "text": f"{len(broken_proms)} open invoice(s) have passed their promised payment date without full settlement.",
+        })
+    if partial_invs:
+        insights.append({
+            "severity": "info",
+            "title": "Active Partial Payments",
+            "text": (
+                f"{len(partial_invs)} invoice(s) have partial payments applied. "
+                f"Total paid across all invoices: {format_inr(total_paid)}."
+            ),
+        })
+    if not pays:
+        if total_paid > 0:
+            insights.append({
+                "severity": "info",
+                "title": "Imported Paid Balance",
+                "text": (
+                    f"{format_inr(total_paid)} is reflected as paid from invoice balances, "
+                    "though no individual payment receipts have been logged in the payments table yet."
+                ),
+            })
+        else:
+            insights.append({
+                "severity": "warn" if pending_invs else "info",
+                "title": "No Payment History Recorded",
+                "text": "No payment receipts have been logged for this customer yet.",
+            })
+    if max_ratio is not None and max_ratio >= 1.5:
+        insights.append({
+            "severity": "warn",
+            "title": "Unusual Order-Size Spike",
+            "text": f"Largest invoice is {max_ratio:.1f}× this customer's usual order size — monitor settlement closely.",
+        })
+    if avg_delay is not None:
+        if avg_delay >= 7:
+            insights.append({
+                "severity": "high",
+                "title": "Historically Slow Payer",
+                "text": f"Average past payment delay is {avg_delay:.1f} days (high follow-up risk).",
+            })
+        elif avg_delay >= 4:
+            insights.append({
+                "severity": "warn",
+                "title": "Moderate Historical Delay",
+                "text": f"Average past payment delay is {avg_delay:.1f} days — send pre-due reminders.",
+            })
+        else:
+            insights.append({
+                "severity": "ok",
+                "title": "Reliable Delay History",
+                "text": f"Average past payment delay is {avg_delay:.1f} days (low delay signal).",
+            })
+    else:
+        insights.append({
+            "severity": "info",
+            "title": "Missing Delay History",
+            "text": "Avg Past Delay Days is not recorded for this customer; risk scoring treats it as neutral.",
+        })
+    if pending_invs:
+        largest = max(pending_invs, key=lambda x: float(x.get("outstanding_balance") or 0.0))
+        insights.append({
+            "severity": "info",
+            "title": "Largest Open Invoice",
+            "text": f"{largest['id']} holds {format_inr(largest['outstanding_balance'])} open ({largest.get('due_status', '—')}).",
+        })
+    elif invs:
+        insights.append({
+            "severity": "ok",
+            "title": "Account Fully Settled",
+            "text": "All invoices for this customer are completely paid with zero open balance.",
+        })
+
+    if risk_tier == "High Risk":
+        recommended_action = "Schedule an immediate call to confirm overdue balances and record firm promise-to-pay dates."
+    elif risk_tier == "Medium Risk":
+        recommended_action = "Send a polite reminder ahead of due dates and monitor open partial balances."
+    elif risk_tier == "Settled":
+        recommended_action = "No collection action needed; maintain standard credit terms."
+    else:
+        recommended_action = "Continue with the normal reminder schedule."
+
+    return {
+        "customer": customer_name,
+        "profile": {
+            "contact_email": str(profile.get("contact_email") or "").strip(),
+            "contact_phone": str(profile.get("contact_phone") or "").strip(),
+            "notes": str(profile.get("notes") or "").strip(),
+            "updated_at": str(profile.get("updated_at") or "").strip(),
+        },
+        "total_billed": total_billed,
+        "total_outstanding": total_outstanding,
+        "total_paid": total_paid,
+        "logged_payments_total": logged_payments_total,
+        "collection_rate_pct": collection_rate,
+        "total_invoices": len(invs),
+        "pending_count": len(pending_invs),
+        "overdue_count": len(overdue_invs),
+        "settled_count": len(settled_invs),
+        "partial_invoice_count": len(partial_invs),
+        "overdue_amount": overdue_amount,
+        "overdue_share_pct": overdue_share_pct,
+        "avg_risk_score": avg_score,
+        "max_risk_score": max_score,
+        "risk_tier": risk_tier,
+        "avg_past_delay_days": avg_delay,
+        "max_order_size_ratio": max_ratio,
+        "recommended_action": recommended_action,
+        "pending_invoices": pending_invs,
+        "overdue_invoices": overdue_invs,
+        "partial_invoices": partial_invs,
+        "aging_df": aging_df,
+        "receipts_df": pd.DataFrame(receipts_enriched) if receipts_enriched else pd.DataFrame(),
+        "payment_trend_df": payment_trend_df,
+        "promise_summary": promise_summary,
+        "insights": insights,
+    }

@@ -19,6 +19,7 @@ from finsight.csv_utils import (
 )
 from finsight.database import FinSightDatabase
 from finsight.intelligence import (
+    build_customer_360_profile,
     build_explained_priority_queue,
     build_risk_heatmap_matrix,
     compute_business_performance_score,
@@ -539,3 +540,50 @@ def test_explainable_ai_permutation_importance():
     bundle = train_and_evaluate_model(labeled, algorithm="Random Forest")
     assert "permutation_importances" in bundle
     assert len(bundle["permutation_importances"]) > 0
+
+
+def test_customer_360_profile_edge_cases(tmp_path: Path):
+    db = FinSightDatabase(db_path=tmp_path / "c360.db")
+
+    # 1. Customer with multiple invoices, partial payment, overdue invoice, and broken promise
+    db.upsert_invoice({"id": "C-1", "customer": "Apex Co", "amount": 100000, "outstanding_balance": 100000, "due_date": "2026-12-10", "invoice_date": "2026-11-10", "avg_past_delay_days": 9, "usual_order_size": 50000, "source": "manual"})
+    db.upsert_invoice({"id": "C-2", "customer": "Apex Co", "amount": 50000, "outstanding_balance": 50000, "due_date": "2027-01-20", "invoice_date": "2026-12-20", "avg_past_delay_days": 6, "usual_order_size": 50000, "source": "manual"})
+    db.upsert_invoice({"id": "C-3", "customer": "Apex Co", "amount": 25000, "outstanding_balance": 25000, "due_date": "2026-12-01", "invoice_date": "2026-11-01", "avg_past_delay_days": 8, "usual_order_size": 25000, "source": "manual"})
+    db.record_payment("C-1", 40000, "UPI", "2026-12-20", reference="UPI-C1")
+    db.record_payment("C-3", 25000, "NEFT", "2026-12-05", reference="NEFT-C3")
+    db.save_promise("C-1", "2026-12-22", note="Missed promise")
+    db.update_customer_profile("Apex Co", email="ap@apex.example", phone="+91-9800000001", notes="Key account")
+
+    enr = enrich_invoices(db.list_invoices(), reference_date=REF_DATE)
+    c_invs = [i for i in enr if i["customer"] == "Apex Co"]
+    c_ids = {i["id"] for i in c_invs}
+    c_pays = [p for p in db.list_payments() if p["invoice_id"] in c_ids]
+    c_proms = [pr for pr in db.list_promises() if pr["invoice_id"] in c_ids]
+    c_rec = next(c for c in db.list_customers() if c["name"] == "Apex Co")
+
+    p = build_customer_360_profile("Apex Co", c_invs, c_pays, c_proms, c_rec, reference_date=REF_DATE)
+    assert p["total_billed"] == 175000.0
+    assert p["total_paid"] == 65000.0
+    assert p["total_outstanding"] == 110000.0
+    assert p["total_invoices"] == 3
+    assert p["pending_count"] == 2
+    assert p["overdue_count"] == 1
+    assert p["partial_invoice_count"] == 1
+    assert p["promise_summary"]["active"] == 1
+    assert p["promise_summary"]["broken"] == 1
+    assert set(p["receipts_df"]["Type"].tolist()) == {"Partial Payment", "Full Settlement"}
+    assert not p["payment_trend_df"].empty
+    assert any(ins["title"] == "Overdue Exposure" for ins in p["insights"])
+    assert any(ins["title"] == "Missed Promise-to-Pay" for ins in p["insights"])
+
+    # 2. Customer with NO payment history and missing optional fields
+    db.upsert_invoice({"id": "N-1", "customer": "Quiet Co", "amount": 20000, "outstanding_balance": 20000, "due_date": "2027-01-30", "source": "manual"})
+    enr2 = enrich_invoices(db.list_invoices(), reference_date=REF_DATE)
+    q_invs = [i for i in enr2 if i["customer"] == "Quiet Co"]
+    q_prof = build_customer_360_profile("Quiet Co", q_invs, [], [], {}, reference_date=REF_DATE)
+    assert q_prof["total_paid"] == 0.0
+    assert q_prof["avg_past_delay_days"] is None
+    assert q_prof["receipts_df"].empty
+    assert q_prof["profile"]["contact_email"] == ""
+    assert any(ins["title"] == "No Payment History Recorded" for ins in q_prof["insights"])
+    assert any(ins["title"] == "Missing Delay History" for ins in q_prof["insights"])
