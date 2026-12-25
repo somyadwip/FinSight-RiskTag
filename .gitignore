@@ -1,3 +1,10 @@
 .venv/
 __pycache__/
 *.pyc
+data/*.db
+data/*.db-wal
+data/*.db-shm
+.streamlit/secrets.toml
+.env
+.env.*
+.pytest_cache/
