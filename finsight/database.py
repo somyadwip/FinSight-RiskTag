@@ -545,15 +545,122 @@ class FinSightDatabase:
                     (invoice_id,),
                 )
             cur.execute(
-                f"INSERT INTO activity_log (action, details, created_at) VALUES ({p}, {p}, {p})",
+                f"INSERT INTO activity_log (action, details, category, entity_id, created_at) VALUES ({','.join([p]*5)})",
                 (
                     f"{'Full' if new_bal == 0 else 'Partial'} payment saved for {invoice_id}",
                     f"{mode} receipt of {amount:,.2f} on {payment_date}. Remaining balance: {new_bal:,.2f}.",
+                    "PAYMENT",
+                    invoice_id,
                     now,
                 ),
             )
             updated = self._fetchone(conn, f"SELECT * FROM invoices WHERE id = {p}", (invoice_id,))
             return updated or inv
+
+    def record_on_account_fifo_payment(
+        self,
+        customer: str,
+        amount: float,
+        mode: str,
+        payment_date: str,
+        reference: str = "",
+    ) -> dict[str, Any]:
+        """Allocate an on-account customer payment across open invoices in FIFO order."""
+        amount = round(float(amount), 2)
+        if amount <= 0:
+            raise ValueError("Payment amount must be greater than 0.")
+        cust_name = str(customer or "").strip()
+        if not cust_name:
+            raise ValueError("Please select a valid customer.")
+
+        p = self._placeholder()
+        now = _now_iso()
+        ref_clean = reference.strip()
+
+        with self._connect() as conn:
+            open_invs = self._fetchall(
+                conn,
+                f"""
+                SELECT * FROM invoices
+                WHERE customer = {p} AND outstanding_balance > 0
+                ORDER BY due_date ASC, COALESCE(NULLIF(invoice_date, ''), due_date) ASC, id ASC
+                """,
+                (cust_name,),
+            )
+            if not open_invs:
+                raise ValueError(f"No open invoices found for {cust_name}.")
+
+            total_open = round(sum(float(inv["outstanding_balance"]) for inv in open_invs), 2)
+            if amount > total_open + 1e-6:
+                raise ValueError(
+                    f"On-account payment ({amount:,.2f}) exceeds {cust_name}'s total open balance ({total_open:,.2f})."
+                )
+
+            remaining = amount
+            allocations: list[dict[str, Any]] = []
+            cur = conn.cursor()
+
+            for inv in open_invs:
+                if remaining <= 1e-6:
+                    break
+                cur_bal = round(float(inv["outstanding_balance"]), 2)
+                if cur_bal <= 0:
+                    continue
+                alloc = round(min(remaining, cur_bal), 2)
+                if alloc <= 0:
+                    continue
+                new_bal = round(max(0.0, cur_bal - alloc), 2)
+                new_paid = round(float(inv["paid_amount"]) + alloc, 2)
+                actual_paid = payment_date if new_bal == 0 else str(inv.get("actual_paid_date") or "")
+                fifo_ref = f"FIFO{' · ' + ref_clean if ref_clean else ''}"
+
+                cur.execute(
+                    f"INSERT INTO payments (invoice_id, amount, mode, payment_date, reference, created_at) VALUES ({','.join([p]*6)})",
+                    (inv["id"], alloc, mode, payment_date, fifo_ref, now),
+                )
+                cur.execute(
+                    f"""
+                    UPDATE invoices
+                    SET outstanding_balance = {p}, paid_amount = {p}, actual_paid_date = {p}, updated_at = {p}
+                    WHERE id = {p}
+                    """,
+                    (new_bal, new_paid, actual_paid, now, inv["id"]),
+                )
+                if new_bal == 0:
+                    cur.execute(
+                        f"UPDATE promises SET status = 'SETTLED' WHERE invoice_id = {p} AND status = 'ACTIVE'",
+                        (inv["id"],),
+                    )
+                allocations.append(
+                    {
+                        "invoice_id": inv["id"],
+                        "due_date": inv["due_date"],
+                        "allocated": alloc,
+                        "previous_balance": cur_bal,
+                        "remaining_balance": new_bal,
+                        "settled": new_bal == 0,
+                    }
+                )
+                remaining = round(remaining - alloc, 2)
+
+            new_cust_open = round(max(0.0, total_open - amount), 2)
+            inv_summary = ", ".join(f"{a['invoice_id']} ({a['allocated']:,.0f})" for a in allocations)
+            cur.execute(
+                f"INSERT INTO activity_log (action, details, category, entity_id, created_at) VALUES ({','.join([p]*5)})",
+                (
+                    f"On-Account FIFO payment saved for {cust_name}",
+                    f"{mode} receipt of {amount:,.2f} applied across {inv_summary}. Customer balance: {new_cust_open:,.2f}.",
+                    "PAYMENT",
+                    cust_name,
+                    now,
+                ),
+            )
+            return {
+                "customer": cust_name,
+                "total_applied": amount,
+                "remaining_customer_balance": new_cust_open,
+                "allocations": allocations,
+            }
 
     def list_payments(self, invoice_id: str | None = None) -> list[dict[str, Any]]:
         p = self._placeholder()
@@ -597,10 +704,12 @@ class FinSightDatabase:
                 (promise_date, now, invoice_id),
             )
             cur.execute(
-                f"INSERT INTO activity_log (action, details, created_at) VALUES ({p}, {p}, {p})",
+                f"INSERT INTO activity_log (action, details, category, entity_id, created_at) VALUES ({','.join([p]*5)})",
                 (
                     f"Promise date saved for {invoice_id}",
                     f"Expected payment date set to {promise_date}. {note.strip()}".strip(),
+                    "PROMISE",
+                    invoice_id,
                     now,
                 ),
             )

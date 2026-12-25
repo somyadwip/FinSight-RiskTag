@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 from typing import Any
+from urllib.parse import quote
 
 from finsight.config import days_until, format_date_display, format_inr
 
@@ -30,7 +31,7 @@ def score_invoice(
 ) -> dict[str, Any]:
     """Score a single invoice using the transparent heuristic rule engine.
 
-    Preserves 100% compatibility with the original index.html scoring logic while
+    Preserves 100% compatibility with the baseline rule scoring logic while
     returning factor-level point breakdowns, due status, tier labels, and priority.
     NOTE: This is a rule-based heuristic score, NOT a trained ML prediction.
     """
@@ -176,10 +177,22 @@ def score_invoice(
     balance_weight = min(20, (balance / 10000.0) * 2) if balance > 0 else 0
     collection_priority = round(final_score + overdue_boost + broken_promise_boost + balance_weight, 1) if balance > 0 else 0.0
 
+    if risk == "SETTLED":
+        display_tag = "SETTLED"
+    elif partial_paid and risk == "WATCH":
+        display_tag = "WATCH • PARTIAL PAID"
+    elif risk == "HIGH":
+        display_tag = "HIGH RISK"
+    elif risk == "WATCH":
+        display_tag = "WATCH"
+    else:
+        display_tag = "ON-TRACK"
+
     return {
         "risk": risk,
         "base_risk": base_risk,
         "risk_tier": risk_tier_label(risk),
+        "display_tag": display_tag,
         "score": final_score,
         "score_type": "Rule-Based Heuristic",
         "reasons": reasons,
@@ -248,13 +261,18 @@ def generate_reminder_message(invoice: dict[str, Any], tone: str = "polite") -> 
             "Could you please confirm if the transfer is still on schedule? "
             "Thank you for your cooperation!"
         )
-    # Default polite check-in (matches original index.html wording)
+    # Default polite check-in wording
     balance_note = f" (remaining balance {balance_str})" if invoice.get("partial_paid") else ""
     return (
         f"Hi {customer}, hope you are doing well. Just checking in about invoice {inv_id} "
         f"for {amount_str}{balance_note}, due {due_str}. Could you please share a convenient "
         "expected payment date? Let me know if you need me to resend any details. Thank you!"
     )
+
+
+def whatsapp_reminder_url(message: str) -> str:
+    """Build a WhatsApp Web share URL pre-filled with a check-in message."""
+    return f"https://wa.me/?text={quote(str(message or ''))}"
 
 
 def generate_smart_alerts(

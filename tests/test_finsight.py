@@ -12,9 +12,11 @@ import pytest
 from finsight.config import demo_invoice_dicts, format_inr
 from finsight.csv_utils import (
     CSVValidationError,
+    build_monthly_summary_excel,
     export_invoices_csv_bytes,
     generate_sample_csv_bytes,
     parse_and_validate_invoices_csv,
+    parse_and_validate_invoices_file,
     parse_historical_outcomes_csv,
 )
 from finsight.database import FinSightDatabase
@@ -24,7 +26,9 @@ from finsight.intelligence import (
     build_risk_heatmap_matrix,
     compute_business_performance_score,
     compute_cash_flow_forecast,
+    compute_min_payment_to_clear_high_risk,
     compute_standard_aging,
+    evaluate_repeat_order_credit,
     run_data_quality_audit,
     simulate_invoice_risk,
 )
@@ -54,6 +58,7 @@ from finsight.risk_engine import (
     generate_reminder_message,
     generate_smart_alerts,
     score_invoice,
+    whatsapp_reminder_url,
 )
 
 
@@ -73,7 +78,7 @@ def test_risk_scoring_parity_with_original():
     enriched = enrich_invoices(demo, reference_date=REF_DATE)
     by_id = {i["id"]: i for i in enriched}
 
-    # Exact parity check against original index.html on 2026-12-26
+    # Exact parity check against baseline scoring on 2026-12-26
     assert by_id["INV-104"]["score"] == 90
     assert by_id["INV-104"]["risk"] == "HIGH"
     assert by_id["INV-108"]["score"] == 90
@@ -103,6 +108,7 @@ def test_partial_payment_and_settlement_scoring():
     res = score_invoice(inv, reference_date=REF_DATE)
     assert res["base_risk"] == "HIGH"
     assert res["risk"] == "WATCH"
+    assert res["display_tag"] == "WATCH • PARTIAL PAID"
     assert res["partial_paid"] is True
 
     inv["outstanding_balance"] = 0
@@ -293,31 +299,25 @@ def test_streamlit_app_all_pages_smoke(tmp_path: Path, monkeypatch):
     at.run()
     assert not at.exception, f"Dashboard exception: {at.exception}"
 
-    pages = [
-        "Overview",
-        "Invoice Management",
+    expected_pages = [
+        "Overview & Import",
+        "Invoice Risk",
         "What-If Simulator",
-        "AI Risk Analytics",
         "Customer 360°",
-        "Payment Tracking",
-        "Reports & Downloads",
-        "Data Management",
-        "Settings",
-        "Executive Summary",
+        "Payment & Promise Tracker",
+        "Owner Summary & Reports",
     ]
-    for p in pages:
-        at.sidebar.radio[0].set_value(p).run()
-        assert not at.exception, f"Exception on dark-mode page {p}: {at.exception}"
+    assert list(at.sidebar.radio[0].options) == expected_pages
 
-    # Toggle to Light theme via sidebar button and confirm persisted + all 8 pages render cleanly
-    theme_btn = next(b for b in at.sidebar.button if "Light" in b.label)
-    theme_btn.click().run()
+    for p in expected_pages:
+        at.sidebar.radio[0].set_value(p).run()
+        assert not at.exception, f"Exception on page {p}: {at.exception}"
+
+    # Verify Reset Demo button works cleanly from sidebar
+    reset_btn = at.sidebar.button(key="sidebar_reset_demo")
+    reset_btn.click().run()
     assert not at.exception
-    assert FinSightDatabase(db_path=db_file).get_settings()["theme_mode"] == "light"
-
-    for p in pages:
-        at.sidebar.radio[0].set_value(p).run()
-        assert not at.exception, f"Exception on light-mode page {p}: {at.exception}"
+    assert at.session_state["nav_page"] == "Overview & Import"
 
 
 def test_json_backup_restore_roundtrip(tmp_path: Path):
@@ -410,14 +410,13 @@ def test_streamlit_interactive_payment_and_promise_persistence(tmp_path: Path, m
 
     at = AppTest.from_file(app_path, default_timeout=20)
     at.run()
-    at.sidebar.radio[0].set_value("Payment Tracking").run()
+    at.sidebar.radio[0].set_value("Payment & Promise Tracker").run()
     assert not at.exception
 
     # Record a partial payment of 10000 on the first open invoice
-    selected_before = at.selectbox[0].value
-    at.number_input[0].set_value(10000.0)
-    save_btn = next(b for b in at.button if "Save Payment Update" in b.label)
-    save_btn.click().run()
+    selected_before = at.selectbox(key="pay_single_invoice_select").value
+    at.number_input(key="pay_single_amount").set_value(10000.0)
+    at.button(key="btn_save_single_payment").click().run()
     assert not at.exception
 
     # Confirm persisted directly in SQLite after restart simulation
@@ -427,6 +426,22 @@ def test_streamlit_interactive_payment_and_promise_persistence(tmp_path: Path, m
     assert inv["paid_amount"] == 10000.0
     assert inv["outstanding_balance"] == inv["amount"] - 10000.0
     assert len(reopened.list_payments(selected_before)) == 1
+
+    # Also test Simulate Invalid CSV + Retry/Clear Error + Jump from Invoice Risk
+    at.sidebar.radio[0].set_value("Overview & Import").run()
+    at.button(key="btn_simulate_invalid_csv").click().run()
+    assert not at.exception
+    assert at.error
+    at.button(key="btn_retry_clear_error").click().run()
+    assert not at.exception
+    assert not at.error
+
+    at.sidebar.radio[0].set_value("Invoice Risk").run()
+    at.pills(key="inv_risk_filter_pill").set_value("High Risk").run()
+    assert not at.exception
+    at.button(key="btn_jump_payment_tracker").click().run()
+    assert not at.exception
+    assert at.session_state["nav_page"] == "Payment & Promise Tracker"
 
 
 def test_standard_aging_forecast_simulator_and_heatmap():
@@ -587,3 +602,75 @@ def test_customer_360_profile_edge_cases(tmp_path: Path):
     assert q_prof["profile"]["contact_email"] == ""
     assert any(ins["title"] == "No Payment History Recorded" for ins in q_prof["insights"])
     assert any(ins["title"] == "Missing Delay History" for ins in q_prof["insights"])
+
+    assert p["reliability_grade"] == "D"
+    assert p["credit_check"]["decision"] == "Hold"
+    assert q_prof["reliability_grade"] == "A"
+    assert q_prof["credit_check"]["decision"] == "Approve"
+    spike_check = evaluate_repeat_order_credit(q_prof, order_amount=100000)
+    # Quiet Co has no usual_order_size so relies on grade A unless usual size is set
+    assert spike_check["decision"] == "Approve"
+
+
+def test_xlsx_import_and_monthly_excel_export():
+    import io
+    from openpyxl import Workbook, load_workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Invoice ID", "Customer", "Amount", "Due Date", "Outstanding Balance"])
+    ws.append(["XLSX-1", "Sage Buyer", 45000, date(2026, 12, 28), 45000])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    parsed = parse_and_validate_invoices_file(buf.getvalue(), filename="invoices.xlsx")
+    assert parsed["total_rows"] == 1
+    assert parsed["records"][0]["id"] == "XLSX-1"
+    assert parsed["records"][0]["due_date"] == "2026-12-28"
+
+    # Missing required columns in XLSX raises structured error
+    wb_bad = Workbook()
+    wb_bad.active.append(["Customer", "Amount"])
+    wb_bad.active.append(["Sage Buyer", 1000])
+    buf_bad = io.BytesIO()
+    wb_bad.save(buf_bad)
+    with pytest.raises(CSVValidationError) as exc:
+        parse_and_validate_invoices_file(buf_bad.getvalue(), filename="bad.xlsx")
+    assert "Invoice ID" in exc.value.missing_columns
+
+    # Monthly Excel export creates valid multi-sheet workbook
+    enriched = enrich_invoices(demo_invoice_dicts(), reference_date=REF_DATE)
+    xl_bytes = build_monthly_summary_excel("2026-12", enriched, [])
+    xl_wb = load_workbook(io.BytesIO(xl_bytes))
+    assert set(xl_wb.sheetnames) == {"Summary", "Monthly Invoices", "Monthly Payments"}
+
+
+def test_on_account_fifo_payment_and_min_clear_high_risk(tmp_path: Path):
+    db = FinSightDatabase(db_path=tmp_path / "fifo.db")
+    db.upsert_invoice({"id": "F-1", "customer": "FIFO Co", "amount": 20000, "outstanding_balance": 20000, "due_date": "2026-12-10", "avg_past_delay_days": 9, "usual_order_size": 10000})
+    db.upsert_invoice({"id": "F-2", "customer": "FIFO Co", "amount": 50000, "outstanding_balance": 50000, "due_date": "2026-12-15", "avg_past_delay_days": 9, "usual_order_size": 25000})
+
+    with pytest.raises(ValueError, match="greater than 0"):
+        db.record_on_account_fifo_payment("FIFO Co", 0, "UPI", "2026-12-26")
+    with pytest.raises(ValueError, match="exceeds"):
+        db.record_on_account_fifo_payment("FIFO Co", 80000, "NEFT", "2026-12-26")
+
+    res = db.record_on_account_fifo_payment("FIFO Co", 35000, "NEFT", "2026-12-26", reference="UTR-1")
+    assert res["total_applied"] == 35000.0
+    assert res["remaining_customer_balance"] == 35000.0
+    assert len(res["allocations"]) == 2
+    assert db.get_invoice("F-1")["outstanding_balance"] == 0.0
+    assert db.get_invoice("F-2")["outstanding_balance"] == 35000.0
+
+    # F-2 downgraded to WATCH • PARTIAL PAID
+    f2_scored = score_invoice(db.get_invoice("F-2"), reference_date=REF_DATE)
+    assert f2_scored["risk"] == "WATCH"
+    assert f2_scored["display_tag"] == "WATCH • PARTIAL PAID"
+
+    # Minimum payment to clear High Risk on untouched HIGH risk invoice
+    demo = enrich_invoices(demo_invoice_dicts(), reference_date=REF_DATE)
+    high_inv = next(i for i in demo if i["risk"] == "HIGH")
+    mc = compute_min_payment_to_clear_high_risk(high_inv, reference_date=REF_DATE)
+    assert mc["already_cleared"] is False
+    assert mc["min_payment_to_clear_high"] == 1.0
+    assert "https://wa.me/?text=" in whatsapp_reminder_url("Hello Party A")

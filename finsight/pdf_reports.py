@@ -14,17 +14,17 @@ from fpdf import FPDF
 
 from finsight.config import APP_NAME, format_date_display, format_inr
 
-# Dark navy / blue palette matching dashboard branding
-NAVY_RGB = (9, 20, 40)
-BLUE_RGB = (37, 99, 235)
-CYAN_RGB = (8, 145, 178)
-LIGHT_BG_RGB = (244, 247, 251)
-BORDER_RGB = (212, 222, 235)
-TEXT_RGB = (30, 41, 59)
-MUTED_RGB = (100, 116, 139)
-RED_RGB = (220, 38, 38)
-AMBER_RGB = (217, 119, 6)
-GREEN_RGB = (5, 150, 105)
+# Light neutral & forest sage palette matching dashboard branding
+NAVY_RGB = (47, 82, 65)
+BLUE_RGB = (47, 82, 65)
+CYAN_RGB = (46, 125, 91)
+LIGHT_BG_RGB = (244, 247, 243)
+BORDER_RGB = (226, 230, 224)
+TEXT_RGB = (31, 36, 33)
+MUTED_RGB = (82, 92, 85)
+RED_RGB = (184, 80, 66)
+AMBER_RGB = (200, 138, 59)
+GREEN_RGB = (46, 125, 91)
 
 
 def _safe_text(val: Any) -> str:
@@ -229,19 +229,19 @@ def _risk_distribution_chart(enriched_invoices: list[dict[str, Any]]) -> bytes:
         "On-Track (Low)": sum(float(i["outstanding_balance"]) for i in enriched_invoices if i["risk"] == "ON-TRACK"),
         "Settled": 0.0,
     }
-    colors = ["#ef4444", "#f59e0b", "#10b981", "#3b82f6"]
+    colors = ["#B85042", "#C88A3B", "#2E7D5B", "#2F5241"]
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9.2, 3.2))
     fig.patch.set_facecolor("white")
 
     labels = list(counts.keys())
     ax1.bar(labels, list(counts.values()), color=colors, width=0.58)
-    ax1.set_title("Invoice Count by Risk Category", fontsize=10, fontweight="bold", color="#0b172a")
+    ax1.set_title("Invoice Count by Risk Category", fontsize=10, fontweight="bold", color="#1F2421")
     ax1.set_ylabel("Invoices", fontsize=8)
     ax1.tick_params(axis="x", labelsize=7.5, rotation=12)
     ax1.grid(axis="y", alpha=0.3, linestyle="--")
 
     ax2.bar(labels[:3], [exposure[k] / 1000.0 for k in labels[:3]], color=colors[:3], width=0.55)
-    ax2.set_title("Outstanding Exposure (Rs. Thousands)", fontsize=10, fontweight="bold", color="#0b172a")
+    ax2.set_title("Outstanding Exposure (Rs. Thousands)", fontsize=10, fontweight="bold", color="#1F2421")
     ax2.set_ylabel("Rs. (K)", fontsize=8)
     ax2.tick_params(axis="x", labelsize=7.5, rotation=12)
     ax2.grid(axis="y", alpha=0.3, linestyle="--")
@@ -259,13 +259,13 @@ def _invoice_factors_chart(invoice: dict[str, Any]) -> bytes:
     fig, ax = plt.subplots(figsize=(8.6, 2.7))
     y = range(len(names))
     ax.barh(y, max_pts, color="#e2e8f0", height=0.5, label="Max Possible Points")
-    bar_colors = ["#ef4444" if p >= 25 else "#f59e0b" if p > 0 else "#10b981" for p in pts]
+    bar_colors = ["#B85042" if p >= 25 else "#C88A3B" if p > 0 else "#2E7D5B" for p in pts]
     ax.barh(y, pts, color=bar_colors, height=0.5, label="Assigned Points")
     ax.set_yticks(list(y))
     ax.set_yticklabels(names, fontsize=8.5)
     ax.invert_yaxis()
     ax.set_xlabel("Heuristic Risk Points", fontsize=8.5)
-    ax.set_title("Risk Factor Score Breakdown (Rule-Based Heuristic)", fontsize=10, fontweight="bold", color="#0b172a")
+    ax.set_title("Risk Factor Score Breakdown (Rule-Based Heuristic)", fontsize=10, fontweight="bold", color="#1F2421")
     ax.legend(loc="lower right", fontsize=7.5)
     ax.grid(axis="x", alpha=0.3, linestyle="--")
     fig.tight_layout()
@@ -276,13 +276,13 @@ def _monthly_trend_chart(monthly_df: pd.DataFrame) -> bytes:
     fig, ax = plt.subplots(figsize=(9.0, 3.2))
     x = range(len(monthly_df))
     w = 0.28
-    ax.bar([i - w for i in x], monthly_df["Due"] / 1000.0, width=w, color="#2c67b0", label="Due Amount")
-    ax.bar(x, monthly_df["Outstanding"] / 1000.0, width=w, color="#ef4444", label="Outstanding")
-    ax.bar([i + w for i in x], monthly_df["Payments Received"] / 1000.0, width=w, color="#10b981", label="Payments Received")
+    ax.bar([i - w for i in x], monthly_df["Due"] / 1000.0, width=w, color="#2F5241", label="Due Amount")
+    ax.bar(x, monthly_df["Outstanding"] / 1000.0, width=w, color="#B85042", label="Outstanding")
+    ax.bar([i + w for i in x], monthly_df["Payments Received"] / 1000.0, width=w, color="#2E7D5B", label="Payments Received")
     ax.set_xticks(list(x))
     ax.set_xticklabels(monthly_df["Month"].tolist(), fontsize=8, rotation=15)
     ax.set_ylabel("Rs. (Thousands)", fontsize=8.5)
-    ax.set_title("Monthly Financial Overview (Rs. Thousands)", fontsize=10, fontweight="bold", color="#0b172a")
+    ax.set_title("Monthly Financial Overview (Rs. Thousands)", fontsize=10, fontweight="bold", color="#1F2421")
     ax.legend(fontsize=8)
     ax.grid(axis="y", alpha=0.3, linestyle="--")
     fig.tight_layout()
@@ -292,11 +292,11 @@ def _monthly_trend_chart(monthly_df: pd.DataFrame) -> bytes:
 def _customer_exposure_chart(cust_df: pd.DataFrame) -> bytes:
     top = cust_df.head(10)
     fig, ax = plt.subplots(figsize=(9.0, 3.2))
-    colors = ["#ef4444" if t == "High Risk" else "#f59e0b" if t == "Medium Risk" else "#10b981" for t in top["Risk Tier"]]
+    colors = ["#B85042" if t == "High Risk" else "#C88A3B" if t == "Medium Risk" else "#2E7D5B" for t in top["Risk Tier"]]
     ax.barh(top["Customer"], top["Outstanding Balance"] / 1000.0, color=colors)
     ax.invert_yaxis()
     ax.set_xlabel("Outstanding Balance (Rs. Thousands)", fontsize=8.5)
-    ax.set_title("Top Customers by Risk & Outstanding Exposure", fontsize=10, fontweight="bold", color="#0b172a")
+    ax.set_title("Top Customers by Risk & Outstanding Exposure", fontsize=10, fontweight="bold", color="#1F2421")
     ax.grid(axis="x", alpha=0.3, linestyle="--")
     fig.tight_layout()
     return _fig_to_png(fig)

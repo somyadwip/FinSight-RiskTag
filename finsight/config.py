@@ -15,28 +15,26 @@ DEFAULT_DB_PATH = ROOT_DIR / "data" / "finsight_risktag.db"
 MAX_UPLOAD_SIZE_MB = 10
 MAX_UPLOAD_BYTES = MAX_UPLOAD_SIZE_MB * 1024 * 1024
 
-# Design palette: premium dark navy & electric blue fintech theme
+# Design palette: sleek dark slate/navy & vibrant blue V2.0.0 theme
 THEME = {
-    "bg_deep": "#070e1a",
-    "bg_surface": "#0d1829",
-    "bg_card": "#112036",
-    "bg_card_hover": "#162a47",
-    "border": "#1f3454",
-    "border_subtle": "#172842",
-    "navy": "#0b172a",
-    "blue": "#3b82f6",
-    "blue_light": "#60a5fa",
-    "cyan": "#38bdf8",
-    "text": "#e6edf7",
-    "text_muted": "#94a3b8",
-    "text_dim": "#64748b",
-    "red": "#ef4444",
+    "bg_canvas": "#0B1220",
+    "bg_surface": "#111B2E",
+    "bg_sidebar": "#070D19",
+    "bg_soft": "#162238",
+    "border": "#1F2E4A",
+    "border_strong": "#2D4268",
+    "blue": "#3B82F6",
+    "blue_hover": "#2563EB",
+    "blue_soft": "rgba(59, 130, 246, 0.14)",
+    "text": "#F8FAFC",
+    "text_muted": "#94A3B8",
+    "text_dim": "#64748B",
+    "red": "#EF4444",
     "red_bg": "rgba(239, 68, 68, 0.14)",
-    "amber": "#f59e0b",
+    "amber": "#F59E0B",
     "amber_bg": "rgba(245, 158, 11, 0.14)",
-    "green": "#10b981",
+    "green": "#10B981",
     "green_bg": "rgba(16, 185, 129, 0.14)",
-    "purple": "#8b5cf6",
 }
 
 REQUIRED_COLUMNS = [
@@ -106,7 +104,7 @@ COLUMN_ALIASES: dict[str, str] = {
     "notes": "notes",
 }
 
-# Exact sample dataset preserved from original index.html (19 invoices)
+# Sample dataset (19 representative B2B invoices)
 DEMO_ROWS: list[tuple[Any, ...]] = [
     ("INV-104", "Party A", 80000, "2026-12-24", 80000, "2026-11-24", 9, 44000),
     ("INV-108", "Party E", 72000, "2026-12-22", 72000, "2026-11-22", 12, 42000),
@@ -129,7 +127,7 @@ DEMO_ROWS: list[tuple[Any, ...]] = [
     ("INV-122", "Party S", 33000, "2027-02-05", 33000, "2027-01-05", 0, 33000),
 ]
 
-PAYMENT_MODES = ["UPI", "NEFT", "RTGS", "IMPS", "Bank Transfer", "Cheque", "Cash"]
+PAYMENT_MODES = ["UPI", "NEFT", "Cash", "Cheque"]
 
 DEFAULT_SETTINGS = {
     "high_risk_threshold": "55",
@@ -139,6 +137,7 @@ DEFAULT_SETTINGS = {
     "company_name": "FinSight RiskTag",
     "theme_mode": "dark",
     "workspace_mode": "all",
+    "friday_supplier_target": "350000",
 }
 
 

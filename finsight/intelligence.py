@@ -14,6 +14,7 @@ from typing import Any
 import pandas as pd
 
 from finsight.config import days_until, format_inr
+from finsight.ml_analytics import _extract_pre_due_features
 from finsight.risk_engine import RISK_PRIORITY, score_invoice
 
 
@@ -201,6 +202,52 @@ def compute_cash_flow_forecast(
 
 # ---------------- 3. Read-Only What-If Risk Simulator ----------------
 
+def compute_min_payment_to_clear_high_risk(
+    invoice: dict[str, Any],
+    *,
+    high_threshold: int = 55,
+    watch_threshold: int = 20,
+    reference_date: date | None = None,
+) -> dict[str, Any]:
+    """Compute exact minimum ₹ needed to exit HIGH risk and full settlement amount."""
+    ref = reference_date or date.today()
+    bal = round(max(0.0, float(invoice.get("outstanding_balance") or 0.0)), 2)
+    base = score_invoice(
+        invoice,
+        reference_date=ref,
+        high_threshold=high_threshold,
+        watch_threshold=watch_threshold,
+    )
+    if bal <= 0 or base["risk"] != "HIGH":
+        return {
+            "already_cleared": True,
+            "current_risk": base["risk"],
+            "min_payment_to_clear_high": 0.0,
+            "target_tier_after_min": base["risk_tier"],
+            "full_settlement_amount": bal,
+        }
+
+    # Check minimum integer rupee payment that transitions risk out of HIGH
+    candidate = min(1.0, bal)
+    sim_copy = deepcopy(invoice)
+    sim_copy["outstanding_balance"] = round(max(0.0, bal - candidate), 2)
+    sim_res = score_invoice(
+        sim_copy,
+        reference_date=ref,
+        high_threshold=high_threshold,
+        watch_threshold=watch_threshold,
+    )
+    min_req = candidate if sim_res["risk"] != "HIGH" else bal
+    target_tier = "Medium Risk (Watch · Partial Paid)" if sim_res["risk"] == "WATCH" else sim_res["risk_tier"]
+    return {
+        "already_cleared": False,
+        "current_risk": base["risk"],
+        "min_payment_to_clear_high": round(min_req, 2),
+        "target_tier_after_min": target_tier,
+        "full_settlement_amount": bal,
+    }
+
+
 def simulate_invoice_risk(
     invoice: dict[str, Any],
     *,
@@ -211,6 +258,7 @@ def simulate_invoice_risk(
     high_threshold: int = 55,
     watch_threshold: int = 20,
     reference_date: date | None = None,
+    ml_bundle: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Pure, read-only risk simulation on a deep copy of an invoice."""
     ref = reference_date or date.today()
@@ -242,6 +290,31 @@ def simulate_invoice_risk(
         sim_copy, reference_date=ref, high_threshold=high_threshold, watch_threshold=watch_threshold
     )
 
+    baseline_ml_prob: float | None = None
+    simulated_ml_prob: float | None = None
+    if ml_bundle and ml_bundle.get("pipeline") is not None:
+        cols = ml_bundle["usable_features"]
+        pipe = ml_bundle["pipeline"]
+        x_base = pd.DataFrame([{c: _extract_pre_due_features(original).get(c) for c in cols}])
+        baseline_ml_prob = round(float(pipe.predict_proba(x_base)[:, 1][0]) * 100.0, 1)
+        if sim_copy["outstanding_balance"] <= 0:
+            simulated_ml_prob = 0.0
+        else:
+            x_sim = pd.DataFrame([{c: _extract_pre_due_features(sim_copy).get(c) for c in cols}])
+            raw_prob = float(pipe.predict_proba(x_sim)[:, 1][0]) * 100.0
+            # Reflect partial settlement proportional exposure reduction transparently
+            if cur_bal > 0 and pay > 0:
+                remaining_ratio = sim_copy["outstanding_balance"] / cur_bal
+                raw_prob = raw_prob * (0.4 + 0.6 * remaining_ratio)
+            simulated_ml_prob = round(raw_prob, 1)
+
+    min_clear = compute_min_payment_to_clear_high_risk(
+        original,
+        high_threshold=high_threshold,
+        watch_threshold=watch_threshold,
+        reference_date=ref,
+    )
+
     return {
         "invoice_id": invoice["id"],
         "customer": invoice["customer"],
@@ -250,6 +323,9 @@ def simulate_invoice_risk(
         "score_delta": int(simulated["score"]) - int(baseline["score"]),
         "balance_delta": round(sim_copy["outstanding_balance"] - cur_bal, 2),
         "tier_changed": simulated["risk_tier"] != baseline["risk_tier"],
+        "baseline_ml_prob": baseline_ml_prob,
+        "simulated_ml_prob": simulated_ml_prob,
+        "min_clear_high_risk": min_clear,
         "is_read_only": True,
     }
 
@@ -604,6 +680,23 @@ def build_customer_360_profile(
         "replaced": sum(1 for pr in proms if str(pr.get("status") or "").upper() == "REPLACED"),
     }
 
+    # Buyer Reliability Grade (A–D) strictly derived from observed ledger signals
+    if high_cnt > 0 or len(broken_proms) > 0 or avg_score >= 55 or overdue_share_pct >= 50:
+        reliability_grade = "D"
+        reliability_label = "D · High Caution"
+    elif watch_cnt > 0 or len(overdue_invs) > 0 or avg_score >= 20 or (avg_delay is not None and avg_delay >= 4):
+        reliability_grade = "C"
+        reliability_label = "C · Watch"
+    elif avg_score >= 10 or (avg_delay is not None and avg_delay >= 2):
+        reliability_grade = "B"
+        reliability_label = "B · Good"
+    else:
+        reliability_grade = "A"
+        reliability_label = "A · Reliable"
+
+    usual_sizes = [float(i["usual_order_size"]) for i in invs if i.get("usual_order_size") not in (None, "") and float(i["usual_order_size"]) > 0]
+    typical_order_size = round(sum(usual_sizes) / len(usual_sizes), 2) if usual_sizes else None
+
     # Customer-specific, strictly evidence-based financial insights
     insights: list[dict[str, str]] = []
     if overdue_invs:
@@ -700,7 +793,7 @@ def build_customer_360_profile(
     else:
         recommended_action = "Continue with the normal reminder schedule."
 
-    return {
+    base_profile = {
         "customer": customer_name,
         "profile": {
             "contact_email": str(profile.get("contact_email") or "").strip(),
@@ -723,6 +816,9 @@ def build_customer_360_profile(
         "avg_risk_score": avg_score,
         "max_risk_score": max_score,
         "risk_tier": risk_tier,
+        "reliability_grade": reliability_grade,
+        "reliability_label": reliability_label,
+        "typical_order_size": typical_order_size,
         "avg_past_delay_days": avg_delay,
         "max_order_size_ratio": max_ratio,
         "recommended_action": recommended_action,
@@ -734,4 +830,63 @@ def build_customer_360_profile(
         "payment_trend_df": payment_trend_df,
         "promise_summary": promise_summary,
         "insights": insights,
+    }
+    base_profile["credit_check"] = evaluate_repeat_order_credit(base_profile)
+    return base_profile
+
+
+def evaluate_repeat_order_credit(
+    c360_profile: dict[str, Any],
+    order_amount: float | None = None,
+) -> dict[str, str]:
+    """Compute a transparent repeat-order credit recommendation (Approve / Approve with Advance / Hold)."""
+    grade = c360_profile.get("reliability_grade", "C")
+    overdue_cnt = int(c360_profile.get("overdue_count") or 0)
+    overdue_amt = float(c360_profile.get("overdue_amount") or 0.0)
+    broken = int((c360_profile.get("promise_summary") or {}).get("broken") or 0)
+    avg_delay = c360_profile.get("avg_past_delay_days")
+    typical = c360_profile.get("typical_order_size")
+    max_ratio = c360_profile.get("max_order_size_ratio")
+
+    spike_ratio = (float(order_amount) / typical) if (order_amount and order_amount > 0 and typical and typical > 0) else None
+
+    if grade == "D" or overdue_cnt > 0 or broken > 0:
+        reasons = []
+        if overdue_cnt > 0:
+            reasons.append(f"{overdue_cnt} overdue invoice(s) ({format_inr(overdue_amt)})")
+        if broken > 0:
+            reasons.append(f"{broken} missed promise-to-pay")
+        if grade == "D" and not reasons:
+            reasons.append("Grade D risk profile")
+        return {
+            "decision": "Hold",
+            "status": "high",
+            "reason": "Hold fresh credit dispatch until cleared: " + "; ".join(reasons) + ".",
+        }
+
+    if (
+        grade == "C"
+        or (avg_delay is not None and avg_delay >= 4)
+        or (spike_ratio is not None and spike_ratio >= 1.5)
+        or (spike_ratio is None and max_ratio is not None and max_ratio >= 1.5)
+    ):
+        reasons = []
+        if spike_ratio is not None and spike_ratio >= 1.5:
+            reasons.append(f"proposed order is {spike_ratio:.1f}× usual size")
+        if grade == "C":
+            reasons.append("Grade C watch profile")
+        if avg_delay is not None and avg_delay >= 4:
+            reasons.append(f"{avg_delay:.1f}d avg historical delay")
+        if not reasons:
+            reasons.append("elevated order-size variance")
+        return {
+            "decision": "Approve with Advance",
+            "status": "warn",
+            "reason": "Collect 30–50% advance before dispatch (" + "; ".join(reasons) + ").",
+        }
+
+    return {
+        "decision": "Approve",
+        "status": "ok",
+        "reason": f"Grade {grade} reliability with zero overdue invoices or missed promises — standard terms approved.",
     }

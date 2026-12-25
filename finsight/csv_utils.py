@@ -6,8 +6,10 @@ import csv
 import io
 import math
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
+
+from openpyxl import Workbook, load_workbook
 
 from finsight.config import (
     COLUMN_ALIASES,
@@ -16,6 +18,7 @@ from finsight.config import (
     MAX_UPLOAD_BYTES,
     MAX_UPLOAD_SIZE_MB,
     REQUIRED_COLUMNS,
+    format_date_display,
     format_inr,
 )
 
@@ -168,24 +171,10 @@ def _align_currency_row(cells: list[str], headers: list[str]) -> list[str]:
     )
 
 
-def parse_and_validate_invoices_csv(
-    raw: bytes | str,
-    *,
-    filename: str = "upload.csv",
-    existing_ids_lower: set[str] | None = None,
-) -> dict[str, Any]:
-    """Validate and parse an uploaded invoice CSV file.
-
-    Returns dict with keys: records, warnings, duplicate_in_db, total_rows.
-    Raises CSVValidationError on schema or row validation failures.
-    """
-    if filename and not filename.lower().endswith(".csv"):
-        raise CSVValidationError("Please upload a file with a .csv extension.")
-
+def _parse_csv_rows(raw: bytes | str) -> list[list[str]]:
     text = _decode_csv_bytes(raw)
     if not text.strip():
         raise CSVValidationError("The selected CSV file is empty.")
-
     try:
         rows = [
             [cell.strip() for cell in r]
@@ -194,11 +183,61 @@ def parse_and_validate_invoices_csv(
         ]
     except csv.Error as exc:
         raise CSVValidationError(f"Malformed CSV formatting: {exc}") from exc
-
     if not rows:
         raise CSVValidationError("The selected CSV file contains no data.")
+    return rows
 
+
+def _format_excel_cell(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, datetime):
+        return val.strftime("%Y-%m-%d")
+    if isinstance(val, date):
+        return val.strftime("%Y-%m-%d")
+    if isinstance(val, float) and val.is_integer():
+        return str(int(val))
+    return str(val).strip()
+
+
+def _read_xlsx_rows(raw: bytes | str) -> list[list[str]]:
+    if not isinstance(raw, (bytes, bytearray)):
+        raise CSVValidationError("Excel upload must be binary .xlsx bytes.")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise CSVValidationError(f"File exceeds the maximum allowed size of {MAX_UPLOAD_SIZE_MB} MB.")
+    try:
+        wb = load_workbook(io.BytesIO(bytes(raw)), data_only=True, read_only=True)
+    except Exception as exc:
+        raise CSVValidationError(f"Could not read the Excel (.xlsx) workbook: {exc}") from exc
+    try:
+        ws = wb.active
+        if ws is None:
+            raise CSVValidationError("The Excel workbook contains no sheets.")
+        rows: list[list[str]] = []
+        for row in ws.iter_rows(values_only=True):
+            cells = [_format_excel_cell(c) for c in row]
+            if any(cells):
+                rows.append(cells)
+        if not rows:
+            raise CSVValidationError("The selected Excel sheet is empty.")
+        return rows
+    finally:
+        wb.close()
+
+
+def _validate_invoice_rows(
+    rows: list[list[str]],
+    *,
+    existing_ids_lower: set[str] | None = None,
+    align_currency: bool = True,
+) -> dict[str, Any]:
+    """Validate and normalize parsed invoice table rows (shared by CSV and XLSX)."""
     norm_headers = [normalize_header(h) for h in rows[0]]
+    while norm_headers and not norm_headers[-1]:
+        norm_headers.pop()
+    if not norm_headers:
+        raise CSVValidationError("The uploaded file has an empty header row.")
+
     seen_headers: set[str] = set()
     dup_headers: list[str] = []
     for h in norm_headers:
@@ -219,12 +258,12 @@ def parse_and_validate_invoices_csv(
     missing = [label for label, key in required_key_map if key not in mapped_keys]
     if missing:
         raise CSVValidationError(
-            "The CSV header row does not include every required column.",
+            "The uploaded file header row is missing required column(s): " + ", ".join(missing) + ".",
             missing_columns=missing,
         )
 
     if len(rows) < 2:
-        raise CSVValidationError("The CSV has valid headers but contains no invoice rows.")
+        raise CSVValidationError("The uploaded file has valid headers but contains no invoice rows.")
 
     parsed: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -235,8 +274,11 @@ def parse_and_validate_invoices_csv(
 
     for idx, raw_row in enumerate(rows[1:]):
         row_num = idx + 2
+        row_trimmed = raw_row[: len(norm_headers)] if not align_currency else raw_row
+        if len(row_trimmed) < len(norm_headers):
+            row_trimmed = row_trimmed + [""] * (len(norm_headers) - len(row_trimmed))
         try:
-            cells = _align_currency_row(raw_row, norm_headers)
+            cells = _align_currency_row(row_trimmed, norm_headers) if align_currency else row_trimmed
         except CSVValidationError as exc:
             row_errors.append(f"Row {row_num}: {exc}")
             continue
@@ -274,7 +316,7 @@ def parse_and_validate_invoices_csv(
 
         id_key = inv_id.lower()
         if id_key in seen_ids:
-            row_errors.append(f'Row {row_num}: Duplicate Invoice ID "{inv_id}" inside the uploaded CSV.')
+            row_errors.append(f'Row {row_num}: Duplicate Invoice ID "{inv_id}" inside the uploaded file.')
             continue
         seen_ids.add(id_key)
 
@@ -334,7 +376,7 @@ def parse_and_validate_invoices_csv(
         preview = row_errors[:8]
         extra_msg = f" (and {len(row_errors) - 8} more error(s))" if len(row_errors) > 8 else ""
         raise CSVValidationError(
-            f"Found {len(row_errors)} validation error(s) in the CSV{extra_msg}. Fix the rows and upload again.",
+            f"Found {len(row_errors)} validation error(s) in the uploaded file{extra_msg}. Fix the rows and upload again.",
             row_errors=preview,
         )
 
@@ -346,39 +388,56 @@ def parse_and_validate_invoices_csv(
     }
 
 
-def parse_historical_outcomes_csv(raw: bytes | str, filename: str = "historical.csv") -> list[dict[str, Any]]:
-    """Parse a historical settled-invoice CSV with genuine outcomes for ML training.
-
-    Requires Invoice ID, Customer, Amount, Due Date, and at least one outcome column:
-      - Actual Paid Date, OR
-      - Payment Delay Days, OR
-      - Is Late (0/1, yes/no, true/false, late/on-time)
-    """
+def parse_and_validate_invoices_csv(
+    raw: bytes | str,
+    *,
+    filename: str = "upload.csv",
+    existing_ids_lower: set[str] | None = None,
+) -> dict[str, Any]:
+    """Validate and parse an uploaded invoice CSV file."""
     if filename and not filename.lower().endswith(".csv"):
-        raise CSVValidationError("Please upload a .csv file for historical training data.")
-    text = _decode_csv_bytes(raw)
-    if not text.strip():
-        raise CSVValidationError("The historical CSV file is empty.")
+        raise CSVValidationError("Please upload a file with a .csv extension.")
+    rows = _parse_csv_rows(raw)
+    return _validate_invoice_rows(rows, existing_ids_lower=existing_ids_lower, align_currency=True)
 
-    rows = [
-        [c.strip() for c in r]
-        for r in csv.reader(io.StringIO(text))
-        if any(str(c).strip() for c in r)
-    ]
+
+def parse_and_validate_invoices_file(
+    raw: bytes | str,
+    *,
+    filename: str = "upload.csv",
+    existing_ids_lower: set[str] | None = None,
+) -> dict[str, Any]:
+    """Validate and parse an uploaded invoice CSV or Excel (.xlsx) file."""
+    lower = (filename or "").lower()
+    if lower.endswith(".xlsx"):
+        rows = _read_xlsx_rows(raw)
+        return _validate_invoice_rows(rows, existing_ids_lower=existing_ids_lower, align_currency=False)
+    if lower.endswith(".csv") or not lower:
+        rows = _parse_csv_rows(raw)
+        return _validate_invoice_rows(rows, existing_ids_lower=existing_ids_lower, align_currency=True)
+    raise CSVValidationError("Unsupported file format. Please upload a .csv or .xlsx file.")
+
+
+def _validate_historical_rows(rows: list[list[str]]) -> list[dict[str, Any]]:
     if len(rows) < 2:
-        raise CSVValidationError("Historical CSV must include a header row and at least one data row.")
+        raise CSVValidationError("Historical file must include a header row and at least one data row.")
 
     norm_headers = [normalize_header(h) for h in rows[0]]
+    while norm_headers and not norm_headers[-1]:
+        norm_headers.pop()
     mapped_keys = {COLUMN_ALIASES[h] for h in norm_headers if h in COLUMN_ALIASES}
-    missing = [k for k in ("id", "customer", "amount", "due_date") if k not in mapped_keys]
-    if missing:
+    missing_cols = [
+        label for label, key in [("Invoice ID", "id"), ("Customer", "customer"), ("Amount", "amount"), ("Due Date", "due_date")]
+        if key not in mapped_keys
+    ]
+    if missing_cols:
         raise CSVValidationError(
-            "Historical CSV is missing required columns.",
-            missing_columns=["Invoice ID", "Customer", "Amount", "Due Date"],
+            "Historical dataset is missing required column(s): " + ", ".join(missing_cols) + ".",
+            missing_columns=missing_cols,
         )
     if not any(k in mapped_keys for k in ("actual_paid_date", "payment_delay_days", "is_late")):
         raise CSVValidationError(
-            "Historical CSV must include at least one real outcome column: "
+            "Historical file must include at least one real outcome column: "
             "'Actual Paid Date', 'Payment Delay Days', or 'Is Late'."
         )
 
@@ -452,12 +511,29 @@ def parse_historical_outcomes_csv(raw: bytes | str, filename: str = "historical.
 
     if errors:
         raise CSVValidationError(
-            f"Found {len(errors)} validation error(s) in the historical CSV.",
+            f"Found {len(errors)} validation error(s) in the historical file.",
             row_errors=errors[:8],
         )
     if not parsed:
         raise CSVValidationError("No valid historical records were found.")
     return parsed
+
+
+def parse_historical_outcomes_csv(raw: bytes | str, filename: str = "historical.csv") -> list[dict[str, Any]]:
+    """Parse a historical settled-invoice CSV with genuine outcomes for ML training."""
+    if filename and not filename.lower().endswith(".csv"):
+        raise CSVValidationError("Please upload a .csv file for historical training data.")
+    return _validate_historical_rows(_parse_csv_rows(raw))
+
+
+def parse_historical_outcomes_file(raw: bytes | str, filename: str = "historical.csv") -> list[dict[str, Any]]:
+    """Parse a historical settled-invoice CSV or XLSX file for ML training."""
+    lower = (filename or "").lower()
+    if lower.endswith(".xlsx"):
+        return _validate_historical_rows(_read_xlsx_rows(raw))
+    if lower.endswith(".csv") or not lower:
+        return _validate_historical_rows(_parse_csv_rows(raw))
+    raise CSVValidationError("Please upload a .csv or .xlsx file for historical training data.")
 
 
 def _sanitize_csv_cell(val: Any) -> Any:
@@ -468,7 +544,7 @@ def _sanitize_csv_cell(val: Any) -> Any:
 
 
 def generate_sample_csv_bytes() -> bytes:
-    """Generate the exact 19-row sample CSV preserved from index.html."""
+    """Generate the 19-row sample CSV template."""
     headers = [
         "Invoice ID",
         "Customer",
@@ -540,3 +616,60 @@ def generate_historical_template_csv_bytes() -> bytes:
     writer = csv.writer(buf, lineterminator="\r\n")
     writer.writerow(headers)
     return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
+
+def build_monthly_summary_excel(
+    selected_month: str,
+    enriched_invoices: list[dict[str, Any]],
+    payments: list[dict[str, Any]],
+) -> bytes:
+    """Build a multi-sheet .xlsx monthly financial summary report."""
+    wb = Workbook()
+    ws_sum = wb.active
+    ws_sum.title = "Summary"
+
+    month_due = [i for i in enriched_invoices if str(i.get("due_date") or "").startswith(selected_month)]
+    month_pays = [p for p in payments if str(p.get("payment_date") or "").startswith(selected_month)]
+
+    due_total = round(sum(float(i.get("amount") or 0.0) for i in month_due), 2)
+    open_total = round(sum(float(i.get("outstanding_balance") or 0.0) for i in month_due), 2)
+    pay_total = round(sum(float(p.get("amount") or 0.0) for p in month_pays), 2)
+    high_cnt = sum(1 for i in month_due if i.get("risk") == "HIGH")
+
+    ws_sum.append(["Metric", "Value"])
+    ws_sum.append(["Month", selected_month])
+    ws_sum.append(["Invoices Due Count", len(month_due)])
+    ws_sum.append(["Due This Month (INR)", due_total])
+    ws_sum.append(["Open Balance (INR)", open_total])
+    ws_sum.append(["Payments Logged (INR)", pay_total])
+    ws_sum.append(["High-Risk Invoices Due", high_cnt])
+
+    ws_inv = wb.create_sheet("Monthly Invoices")
+    ws_inv.append(["Invoice ID", "Customer", "Amount", "Outstanding Balance", "Due Date", "Status", "Score"])
+    for i in month_due:
+        ws_inv.append([
+            _sanitize_csv_cell(i.get("id", "")),
+            _sanitize_csv_cell(i.get("customer", "")),
+            float(i.get("amount") or 0.0),
+            float(i.get("outstanding_balance") or 0.0),
+            format_date_display(i.get("due_date")),
+            _sanitize_csv_cell(i.get("display_tag") or i.get("risk", "")),
+            int(i.get("score") or 0),
+        ])
+
+    ws_pay = wb.create_sheet("Monthly Payments")
+    ws_pay.append(["Invoice ID", "Customer", "Payment Date", "Amount", "Mode", "Reference"])
+    for p in month_pays:
+        ws_pay.append([
+            _sanitize_csv_cell(p.get("invoice_id", "")),
+            _sanitize_csv_cell(p.get("customer", "")),
+            format_date_display(p.get("payment_date")),
+            float(p.get("amount") or 0.0),
+            _sanitize_csv_cell(p.get("mode", "")),
+            _sanitize_csv_cell(p.get("reference") or ""),
+        ])
+
+    out = io.BytesIO()
+    wb.save(out)
+    out.seek(0)
+    return out.getvalue()

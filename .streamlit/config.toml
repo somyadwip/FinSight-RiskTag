@@ -1,10 +1,35 @@
 [theme]
 base = "dark"
-primaryColor = "#3b82f6"
-backgroundColor = "#070e1a"
-secondaryBackgroundColor = "#0d1829"
-textColor = "#e6edf7"
-font = "sans serif"
+primaryColor = "#3B82F6"
+backgroundColor = "#0B1220"
+secondaryBackgroundColor = "#111B2E"
+textColor = "#F8FAFC"
+borderColor = "#1F2E4A"
+linkColor = "#60A5FA"
+redColor = "#EF4444"
+orangeColor = "#F59E0B"
+greenColor = "#10B981"
+chartCategoricalColors = ["#3B82F6", "#10B981", "#F59E0B", "#EF4444", "#22D3EE", "#8B5CF6", "#94A3B8"]
+dataframeHeaderBackgroundColor = "#111B2E"
+dataframeHeaderTextColor = "#F8FAFC"
+dataframeBorderColor = "#1F2E4A"
+baseRadius = "10px"
+buttonRadius = "8px"
+paddingTop = "1.1rem"
+paddingBottom = "2rem"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+
+[theme.sidebar]
+backgroundColor = "#070D19"
+secondaryBackgroundColor = "#111B2E"
+textColor = "#F8FAFC"
+borderColor = "#1F2E4A"
+primaryColor = "#3B82F6"
+linkColor = "#60A5FA"
+codeBackgroundColor = "#111B2E"
+codeTextColor = "#F8FAFC"
+paddingTop = "1rem"
+paddingBottom = "1rem"
 
 [server]
 headless = true
