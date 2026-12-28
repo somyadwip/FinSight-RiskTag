@@ -190,7 +190,7 @@ def _invoice_df(items: list[dict[str, Any]], ml_preds: dict[str, dict[str, Any]]
         }
         if ml_preds is not None:
             pred = ml_preds.get(i["id"])
-            row["ML Late Prob %"] = pred["ML Late Probability %"] if pred else None
+            row["Delay Risk %"] = pred["ML Late Probability %"] if pred else None
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -233,7 +233,8 @@ def page_overview_import(db: FinSightDatabase, state: dict[str, Any]) -> None:
 
     with st.container(border=True):
         st.subheader("Import Receivables (CSV / Excel)", icon=":material/upload_file:")
-        st.caption("Upload a .csv or .xlsx ledger with columns: Invoice ID, Customer, Amount, Due Date, and Outstanding Balance.")
+        st.caption("Upload a .csv or .xlsx ledger with the expected column structure below:")
+        st.code("Invoice ID | Customer | Amount | Due Date | Outstanding Balance", language=None)
 
         nonce = int(st.session_state.get("uploader_nonce", 0))
         uploaded = st.file_uploader(
@@ -359,8 +360,8 @@ def page_overview_import(db: FinSightDatabase, state: dict[str, Any]) -> None:
     ml_lookup = _ml_pred_lookup(st.session_state.get("trained_ml_bundle"), invoices)
     snap_df = _invoice_df(priority, ml_lookup)
     cols_to_show = ["Invoice ID", "Customer", "Outstanding", "Due Date", "Due Status", "Risk Tag", "Score"]
-    if "ML Late Prob %" in snap_df.columns:
-        cols_to_show.append("ML Late Prob %")
+    if "Delay Risk %" in snap_df.columns:
+        cols_to_show.append("Delay Risk %")
     st.dataframe(
         snap_df[cols_to_show],
         hide_index=True,
@@ -368,7 +369,7 @@ def page_overview_import(db: FinSightDatabase, state: dict[str, Any]) -> None:
         column_config={
             "Outstanding": st.column_config.NumberColumn(format=f"{cur}%.0f"),
             "Score": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d/100"),
-            "ML Late Prob %": st.column_config.NumberColumn(format="%.1f%%"),
+            "Delay Risk %": st.column_config.NumberColumn(format="%.1f%%"),
         },
     )
 
@@ -450,7 +451,7 @@ def page_invoice_risk(db: FinSightDatabase, state: dict[str, Any]) -> None:
                 "Amount": st.column_config.NumberColumn(format=f"{cur}%.0f"),
                 "Outstanding": st.column_config.NumberColumn(format=f"{cur}%.0f"),
                 "Score": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%d/100"),
-                "ML Late Prob %": st.column_config.NumberColumn(format="%.1f%%"),
+                "Delay Risk %": st.column_config.NumberColumn(format="%.1f%%"),
             },
         )
 
@@ -567,7 +568,7 @@ def page_invoice_risk(db: FinSightDatabase, state: dict[str, Any]) -> None:
                     st.rerun()
 
     st.space("small")
-    with st.expander("ML Model Holdout Metrics, Feature Importance & Training Data", expanded=False):
+    with st.expander("Technical ML Validation (Model Health)", expanded=False):
         hist_rows = db.list_historical_outcomes()
         labeled_df = collect_labeled_training_data(state["raw_invoices"], hist_rows)
         elig = check_ml_eligibility(labeled_df)
@@ -711,6 +712,7 @@ def page_what_if_simulator(_db: FinSightDatabase, state: dict[str, Any]) -> None
         key="sim_invoice_select",
     )
     inv = next(i for i in open_invs if i["id"] == chosen_id)
+    st.session_state["selected_invoice_id"] = chosen_id
     max_bal = float(inv["outstanding_balance"])
 
     s1, s2 = st.columns([1.0, 1.35])
@@ -948,6 +950,10 @@ def page_customer_360(db: FinSightDatabase, state: dict[str, Any]) -> None:
 
 # ---------------- Screen 5: Payment & Promise Tracker ----------------
 
+def _set_single_payment_preset(amount: float) -> None:
+    st.session_state["pay_single_amount"] = round(float(amount), 2)
+
+
 def page_payment_promise_tracker(db: FinSightDatabase, state: dict[str, Any]) -> None:
     invoices = state["invoices"]
     cur = state["currency"]
@@ -980,6 +986,17 @@ def page_payment_promise_tracker(db: FinSightDatabase, state: dict[str, Any]) ->
         default_id = st.session_state.get("selected_invoice_id", open_ids[0])
         if default_id not in open_ids:
             default_id = open_ids[0]
+        handoff_inv = next(i for i in open_invs if i["id"] == default_id)
+        min_30_target = round(float(handoff_inv["outstanding_balance"]) * 0.30, 2)
+
+        st.markdown(
+            f'<div class="fs-sync-banner">'
+            f'<b>Active Invoice Handoff:</b> {esc(handoff_inv["id"])} · {esc(handoff_inv["customer"])} · '
+            f'<b>{esc(format_inr(handoff_inv["outstanding_balance"], cur))} open</b> ({esc(handoff_inv.get("display_tag") or handoff_inv["risk"])}) '
+            f'&nbsp;|&nbsp; 30% minimum partial-payment target to clear High Risk: <b>{esc(format_inr(min_30_target, cur))}</b>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
 
         col_prom, col_pay = st.columns(2)
 
@@ -1013,15 +1030,43 @@ def page_payment_promise_tracker(db: FinSightDatabase, state: dict[str, Any]) ->
         with col_pay:
             with st.container(border=True):
                 st.subheader("Record Payment", icon=":material/payments:")
-                alloc_mode = st.segmented_control(
-                    "Payment Allocation",
-                    ["Single Invoice", "On-Account (FIFO)"],
-                    default="Single Invoice",
-                    required=True,
-                    key="pay_alloc_mode",
-                )
+                if "pay_alloc_mode" not in st.session_state or st.session_state["pay_alloc_mode"] not in (
+                    "Single Invoice Receipt",
+                    "On-Account Lump-Sum (FIFO)",
+                ):
+                    st.session_state["pay_alloc_mode"] = "Single Invoice Receipt"
 
-                if alloc_mode == "Single Invoice":
+                m1, m2 = st.columns(2)
+                is_single = st.session_state["pay_alloc_mode"] == "Single Invoice Receipt"
+                with m1:
+                    with st.container(border=True):
+                        st.markdown("**Single Invoice Receipt**")
+                        st.caption("Apply payment directly to one invoice.")
+                        if st.button(
+                            "Active: Single Invoice" if is_single else "Select Single Invoice",
+                            type="primary" if is_single else "secondary",
+                            width="stretch",
+                            key="btn_mode_single",
+                        ):
+                            st.session_state["pay_alloc_mode"] = "Single Invoice Receipt"
+                            st.rerun()
+                with m2:
+                    with st.container(border=True):
+                        st.markdown(
+                            '**On-Account Lump-Sum** <span class="fs-badge b-on">FIFO</span>',
+                            unsafe_allow_html=True,
+                        )
+                        st.caption("Auto-allocate across oldest open invoices.")
+                        if st.button(
+                            "Active: FIFO Lump-Sum" if not is_single else "Select FIFO Lump-Sum",
+                            type="primary" if not is_single else "secondary",
+                            width="stretch",
+                            key="btn_mode_fifo",
+                        ):
+                            st.session_state["pay_alloc_mode"] = "On-Account Lump-Sum (FIFO)"
+                            st.rerun()
+
+                if is_single:
                     pay_inv_id = st.selectbox(
                         "Select Open Invoice",
                         open_ids,
@@ -1038,9 +1083,35 @@ def page_payment_promise_tracker(db: FinSightDatabase, state: dict[str, Any]) ->
                     st.session_state["selected_invoice_id"] = pay_inv_id
                     max_bal = float(inv["outstanding_balance"])
 
+                    st.caption("Quick-Fill Presets")
+                    qp1, qp2, qp3 = st.columns(3)
+                    qp1.button(
+                        "30% Min",
+                        width="stretch",
+                        key="btn_preset_30",
+                        on_click=_set_single_payment_preset,
+                        args=(round(max_bal * 0.30, 2),),
+                    )
+                    qp2.button(
+                        "50%",
+                        width="stretch",
+                        key="btn_preset_50",
+                        on_click=_set_single_payment_preset,
+                        args=(round(max_bal * 0.50, 2),),
+                    )
+                    qp3.button(
+                        "Full",
+                        width="stretch",
+                        key="btn_preset_full",
+                        on_click=_set_single_payment_preset,
+                        args=(round(max_bal, 2),),
+                    )
+
+                    if "pay_single_amount" not in st.session_state:
+                        st.session_state["pay_single_amount"] = min(10000.0, max_bal)
+
                     pay_amt = st.number_input(
                         f"Payment Amount ({cur})",
-                        value=min(10000.0, max_bal),
                         step=500.0,
                         key="pay_single_amount",
                     )
@@ -1236,31 +1307,78 @@ def page_owner_summary_reports(db: FinSightDatabase, state: dict[str, Any]) -> N
             unsafe_allow_html=True,
         )
 
-    # Friday Supplier Payment Target & Exposure Chart
-    col_tgt, col_exp = st.columns([1.0, 1.35])
+    # Interactive Close Friday's Gap — Priority Queue & Exposure Chart
+    if st.session_state.get("owner_notify_flash"):
+        st.success(st.session_state.pop("owner_notify_flash"), icon=":material/notifications_active:")
+
+    col_tgt, col_exp = st.columns([1.15, 1.15])
     with col_tgt:
         with st.container(border=True, height="stretch"):
-            st.markdown("**Friday Supplier Payment Target**")
-            target_val = st.number_input(
-                f"Friday Payment Target ({cur})",
+            st.markdown("**Close Friday's Gap — Priority Queue**")
+            tc1, tc2 = st.columns([1.5, 0.7], vertical_alignment="bottom")
+            target_val = tc1.number_input(
+                f"Friday Supplier Payment Target ({cur})",
                 min_value=0.0,
                 value=float(state["friday_supplier_target"]),
                 step=10000.0,
                 key="owner_friday_target_input",
             )
-            if st.button("Save Target", key="btn_save_friday_target"):
+            if tc2.button("Save Target", key="btn_save_friday_target", width="stretch"):
                 db.update_setting("friday_supplier_target", str(round(target_val, 2)))
                 db.log_activity("Updated Friday target", f"Set supplier target to {format_inr(target_val, cur)}.", category="SETTINGS")
                 st.rerun()
 
+            priority_gap_invs = sorted(
+                [i for i in invoices if float(i["outstanding_balance"]) > 0 and i["risk"] in ("HIGH", "WATCH")],
+                key=lambda x: (RISK_PRIORITY.get(x["risk"], 9), -x["score"], -x["outstanding_balance"]),
+            )[:3]
+
+            assumed_extra = 0.0
+            if priority_gap_invs:
+                st.caption("Toggle invoices expected to clear by Thursday to preview Friday coverage:")
+                for q_inv in priority_gap_invs:
+                    q_bal = float(q_inv["outstanding_balance"])
+                    r_col1, r_col2, r_col3 = st.columns([1.45, 0.85, 0.75], vertical_alignment="center")
+                    checked = r_col1.checkbox(
+                        f"{q_inv['id']} · {q_inv['customer']} ({format_inr(q_bal, cur)})",
+                        key=f"fri_assume_{q_inv['id']}",
+                        help="Assume collected by Thursday",
+                    )
+                    if checked and not (q_inv["risk"] == "ON-TRACK" or q_inv.get("promise_date")):
+                        assumed_extra += q_bal
+
+                    tone = "overdue" if q_inv.get("is_overdue") else "polite"
+                    nudge_msg = generate_reminder_message(q_inv, tone=tone)
+                    r_col2.link_button(
+                        "WhatsApp Nudge",
+                        whatsapp_reminder_url(nudge_msg),
+                        width="stretch",
+                    )
+                    if r_col3.button("Notify Staff", key=f"fri_notify_{q_inv['id']}", width="stretch"):
+                        db.log_activity(
+                            "Notified staff for collection",
+                            f"{q_inv['id']} ({q_inv['customer']}) — {format_inr(q_bal, cur)}.",
+                            category="INVOICE",
+                            entity_id=q_inv["id"],
+                        )
+                        st.session_state["owner_notify_flash"] = f"Staff notified to follow up on {q_inv['id']} ({q_inv['customer']})."
+                        st.rerun()
+
             expected_cash = float(s["expected_collection"])
-            gap = round(expected_cash - target_val, 2)
-            cov_pct = min(1.0, expected_cash / target_val) if target_val > 0 else 1.0
-            st.progress(cov_pct, text=f"Expected collection {format_inr(expected_cash, cur)} vs target {format_inr(target_val, cur)}")
-            if gap >= 0:
-                st.success(f"Covered with surplus of **{format_inr(gap, cur)}**.", icon=":material/check_circle:")
+            projected_cash = round(expected_cash + assumed_extra, 2)
+            projected_gap = round(projected_cash - target_val, 2)
+            cov_pct = min(1.0, projected_cash / target_val) if target_val > 0 else 1.0
+            st.progress(cov_pct, text=f"Projected collection {format_inr(projected_cash, cur)} vs target {format_inr(target_val, cur)}")
+            if projected_gap >= 0:
+                st.markdown(
+                    f'<span class="fs-badge b-on">Projected Surplus: +{esc(format_inr(projected_gap, cur))}</span>',
+                    unsafe_allow_html=True,
+                )
             else:
-                st.warning(f"Shortfall of **{format_inr(abs(gap), cur)}** — accelerate High-Risk / Watch collections.", icon=":material/warning:")
+                st.markdown(
+                    f'<span class="fs-badge b-watch">Remaining Shortfall: -{esc(format_inr(abs(projected_gap), cur))}</span>',
+                    unsafe_allow_html=True,
+                )
 
     with col_exp:
         with st.container(border=True, height="stretch"):
@@ -1420,7 +1538,7 @@ def main() -> None:
                 <div class="fs-logo-mark">FR</div>
                 <div>
                     <div class="fs-brand-name">FinSight RiskTag</div>
-                    <div class="fs-brand-tag">V{esc(APP_VERSION)}</div>
+                    <div class="fs-brand-tag">V2.1 · ITERATED</div>
                 </div>
             </div>
             """,

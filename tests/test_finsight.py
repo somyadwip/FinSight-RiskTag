@@ -439,9 +439,26 @@ def test_streamlit_interactive_payment_and_promise_persistence(tmp_path: Path, m
     at.sidebar.radio[0].set_value("Invoice Risk").run()
     at.pills(key="inv_risk_filter_pill").set_value("High Risk").run()
     assert not at.exception
+    assert any("Technical ML Validation (Model Health)" in ex.label for ex in at.expander)
     at.button(key="btn_jump_payment_tracker").click().run()
     assert not at.exception
     assert at.session_state["nav_page"] == "Payment & Promise Tracker"
+
+    # Test V2.1 quick-fill presets and FIFO mode selector card
+    at.button(key="btn_preset_30").click().run()
+    assert not at.exception
+    assert at.number_input(key="pay_single_amount").value > 0
+
+    at.button(key="btn_mode_fifo").click().run()
+    assert not at.exception
+    assert at.session_state["pay_alloc_mode"] == "On-Account Lump-Sum (FIFO)"
+
+    # Test Owner Summary Close Friday's Gap checkboxes & Notify Staff
+    at.sidebar.radio[0].set_value("Owner Summary & Reports").run()
+    assert not at.exception
+    if at.checkbox:
+        at.checkbox[0].check().run()
+        assert not at.exception
 
 
 def test_standard_aging_forecast_simulator_and_heatmap():
