@@ -84,6 +84,17 @@ NAV_PAGES = [
     "Customer 360°",
     "Payment & Promise Tracker",
     "Owner Summary & Reports",
+    "Feedback",
+]
+
+FEEDBACK_CATEGORIES = [
+    "Overview & Import",
+    "Invoice Risk",
+    "What-If Simulator",
+    "Customer 360°",
+    "Payment & Promise Tracker",
+    "Owner Summary & Reports",
+    "Overall Experience",
 ]
 
 
@@ -102,7 +113,11 @@ def get_database() -> FinSightDatabase:
         mod_mtime = 0
     db_key = f"{get_db_path()}|{get_configured_database_url() or ''}|{mod_mtime}"
     db = _get_database_cached(db_key)
-    if not hasattr(db, "record_on_account_fifo_payment") or not hasattr(db, "count_by_scope"):
+    if (
+        not hasattr(db, "record_on_account_fifo_payment")
+        or not hasattr(db, "count_by_scope")
+        or not hasattr(db, "get_feedback_summary")
+    ):
         import importlib
         import finsight.database as db_mod
 
@@ -1515,6 +1530,133 @@ def page_owner_summary_reports(db: FinSightDatabase, state: dict[str, Any]) -> N
                 db.log_activity("Generated Monthly Excel", f"Month {rep_month}", category="REPORT", entity_id=rep_month)
 
 
+# ---------------- Screen 7: Feedback ----------------
+
+def page_feedback(db: FinSightDatabase, _state: dict[str, Any]) -> None:
+    _render_page_header(
+        "Feedback",
+        "Share usability feedback on any workflow and monitor live team ratings across FinSight RiskTag.",
+        "USER FEEDBACK",
+    )
+
+    if st.session_state.pop("_reset_fb_form", False):
+        st.session_state["fb_comment"] = ""
+        st.session_state["fb_submitted_by"] = ""
+        st.session_state["fb_stars"] = 4
+
+    if st.session_state.get("feedback_flash"):
+        st.success(st.session_state.pop("feedback_flash"), icon=":material/check_circle:")
+
+    col_left, col_right = st.columns([1.05, 1.0], gap="medium")
+
+    with col_left:
+        with st.container(border=True):
+            st.subheader("Share Your Feedback", icon=":material/rate_review:")
+            star_idx = st.feedback("stars", default=4, key="fb_stars")
+            rating_val = (int(star_idx) + 1) if star_idx is not None else None
+            if rating_val is not None:
+                stars_vis = ("★" * rating_val) + ("☆" * (5 - rating_val))
+                st.markdown(
+                    f'<div class="fs-star-readout"><span class="fs-star-gold">{stars_vis}</span>'
+                    f' &nbsp;<b>{rating_val} out of 5 stars</b></div>',
+                    unsafe_allow_html=True,
+                )
+            else:
+                st.markdown(
+                    '<div class="fs-star-readout">Select 1 to 5 stars above to submit.</div>',
+                    unsafe_allow_html=True,
+                )
+
+            category = st.selectbox("Module / Area", FEEDBACK_CATEGORIES, key="fb_category")
+            comment = st.text_area(
+                "Comments (Optional)",
+                placeholder="Share what worked well or what we should improve...",
+                height=105,
+                key="fb_comment",
+            )
+            is_anon = st.checkbox("Keep this feedback anonymous", value=True, key="fb_anonymous")
+            submitted_by = ""
+            if not is_anon:
+                submitted_by = st.text_input(
+                    "Name / Role (Optional)",
+                    placeholder="e.g., Priya · Accounts Lead",
+                    key="fb_submitted_by",
+                )
+
+            if st.button("Submit Feedback", type="primary", width="stretch", key="btn_submit_feedback"):
+                if rating_val is None:
+                    st.error("Please select a star rating from 1 to 5 before submitting.", icon=":material/error:")
+                else:
+                    saved = db.add_feedback(
+                        rating_val,
+                        category,
+                        comment,
+                        is_anonymous=is_anon,
+                        submitted_by=submitted_by,
+                    )
+                    st.toast("Feedback saved — thank you!", icon=":material/check_circle:")
+                    st.session_state["feedback_flash"] = (
+                        f"Submitted {saved['rating']}/5 stars for {saved['category']} ({saved['submitted_by']})."
+                    )
+                    st.session_state["_reset_fb_form"] = True
+                    st.rerun()
+
+    with col_right:
+        fb_sum = db.get_feedback_summary()
+        with st.container(border=True):
+            st.markdown(
+                """
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;">
+                    <h3 style="margin:0;font-size:1.08rem;">Feedback Summary</h3>
+                    <span class="fs-pill">Live Summary</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                render_kpi_grid_html(
+                    [
+                        ("Average Rating", f"{fb_sum['average_rating']:.1f}", f"★ {fb_sum['average_rating']:.1f} / 5.0", "c-amber"),
+                        ("Total Feedbacks", str(fb_sum["total_count"]), "Saved responses", "c-blue"),
+                        ("% Positive", f"{fb_sum['positive_pct']:.0f}%", f"{fb_sum['positive_count']} rated 4★+", "c-green"),
+                    ],
+                    cols=3,
+                ),
+                unsafe_allow_html=True,
+            )
+
+            st.markdown("**Rating Distribution**")
+            dist_html = []
+            for row in fb_sum["distribution"]:
+                dist_html.append(
+                    f'<div class="fs-dist-row">'
+                    f'<span><span class="fs-star-gold">★</span> {row["stars"]}</span>'
+                    f'<div class="fs-dist-track"><div class="fs-dist-fill" style="width:{row["pct"]:.1f}%;"></div></div>'
+                    f'<span class="fs-dist-pct">{row["pct"]:.0f}% ({row["count"]})</span>'
+                    f'</div>'
+                )
+            st.markdown("".join(dist_html), unsafe_allow_html=True)
+
+            st.space("small")
+            with st.expander("Recent Comments (Latest 3)", expanded=True):
+                recent = fb_sum["recent_comments"]
+                if not recent:
+                    st.caption("No written comments yet.")
+                else:
+                    for item in recent:
+                        gold = "★" * item["rating"]
+                        st.markdown(
+                            f'<div class="fs-fb-comment">'
+                            f'<div class="fs-fb-meta">'
+                            f'<span><span class="fs-star-gold">{gold}</span> &nbsp;<b>{esc(item["category"])}</b></span>'
+                            f'<span>{esc(item["author"])} · {esc(item["created_at"][:10])}</span>'
+                            f'</div>'
+                            f'<div class="fs-fb-text">{esc(item["comment"])}</div>'
+                            f'</div>',
+                            unsafe_allow_html=True,
+                        )
+
+
 # ---------------- Main App Shell ----------------
 
 def main() -> None:
@@ -1558,6 +1700,7 @@ def main() -> None:
             st.session_state.pop("trained_ml_bundle", None)
             st.session_state.pop("import_error", None)
             st.session_state.pop("selected_invoice_id", None)
+            st.session_state.pop("feedback_flash", None)
             st.session_state["uploader_nonce"] = int(st.session_state.get("uploader_nonce", 0)) + 1
             _go_to(NAV_PAGES[0])
             st.rerun()
@@ -1576,6 +1719,8 @@ def main() -> None:
         page_payment_promise_tracker(db, state)
     elif page == "Owner Summary & Reports":
         page_owner_summary_reports(db, state)
+    elif page == "Feedback":
+        page_feedback(db, state)
 
 
 if __name__ == "__main__":

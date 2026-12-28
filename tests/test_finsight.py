@@ -306,6 +306,7 @@ def test_streamlit_app_all_pages_smoke(tmp_path: Path, monkeypatch):
         "Customer 360°",
         "Payment & Promise Tracker",
         "Owner Summary & Reports",
+        "Feedback",
     ]
     assert list(at.sidebar.radio[0].options) == expected_pages
 
@@ -691,3 +692,79 @@ def test_on_account_fifo_payment_and_min_clear_high_risk(tmp_path: Path):
     assert mc["already_cleared"] is False
     assert mc["min_payment_to_clear_high"] == 1.0
     assert "https://wa.me/?text=" in whatsapp_reminder_url("Hello Party A")
+
+
+def test_feedback_persistence_and_summary_stats(tmp_path: Path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    db_file = tmp_path / "feedback_test.db"
+    db = FinSightDatabase(db_path=db_file)
+    db.ensure_seeded()
+
+    # Initial 6 realistic seeded rows across modules
+    init_sum = db.get_feedback_summary()
+    assert init_sum["total_count"] == 6
+    assert init_sum["average_rating"] == 4.3
+    assert init_sum["positive_count"] == 5
+    assert init_sum["positive_pct"] == 83.3
+    assert [d["stars"] for d in init_sum["distribution"]] == [5, 4, 3, 2, 1]
+    assert len(init_sum["recent_comments"]) == 3
+
+    # Reject invalid ratings
+    with pytest.raises(ValueError, match="between 1 and 5"):
+        db.add_feedback(0, "Overall Experience", "Bad rating")
+    with pytest.raises(ValueError, match="between 1 and 5"):
+        db.add_feedback(6, "Overall Experience", "Too high")
+
+    # Insert anonymous and named feedback; recompute summary stats
+    anon_row = db.add_feedback(
+        2,
+        "Invoice Risk",
+        "Filter pills are fast; would love bulk export.",
+        is_anonymous=True,
+        submitted_by="ShouldBeHidden",
+    )
+    assert anon_row["submitted_by"] == "Anonymous"
+
+    named_row = db.add_feedback(
+        5,
+        "Owner Summary & Reports",
+        "Friday gap simulator saves weekly cash planning time.",
+        is_anonymous=False,
+        submitted_by="Meera · CFO",
+    )
+    assert named_row["submitted_by"] == "Meera · CFO"
+
+    updated_sum = db.get_feedback_summary()
+    assert updated_sum["total_count"] == 8
+    assert updated_sum["positive_count"] == 6
+    assert updated_sum["positive_pct"] == 75.0
+    assert updated_sum["average_rating"] == 4.1
+    assert updated_sum["recent_comments"][0]["author"] == "Meera · CFO"
+    assert updated_sum["recent_comments"][1]["author"] == "Anonymous"
+
+    # Reset Demo restores exact 6 seed rows
+    db.reset_to_demo()
+    assert db.get_feedback_summary()["total_count"] == 6
+
+    # Interactive UI submission on the 7th Feedback page via AppTest
+    monkeypatch.setenv("FINSIGHT_DB_PATH", str(db_file))
+    app_path = str(Path(__file__).resolve().parent.parent / "app.py")
+    at = AppTest.from_file(app_path, default_timeout=20)
+    at.run()
+    at.sidebar.radio[0].set_value("Feedback").run()
+    assert not at.exception
+
+    at.feedback(key="fb_stars").set_value(4)  # 5 out of 5 stars
+    at.selectbox(key="fb_category").select("Customer 360°")
+    at.text_area(key="fb_comment").set_value("Credit check decision card is very clear.")
+    at.checkbox(key="fb_anonymous").uncheck().run()
+    at.text_input(key="fb_submitted_by").set_value("Rohan · Credit Analyst")
+    at.button(key="btn_submit_feedback").click().run()
+    assert not at.exception
+
+    reopened = FinSightDatabase(db_path=db_file)
+    final_sum = reopened.get_feedback_summary()
+    assert final_sum["total_count"] == 7
+    assert final_sum["recent_comments"][0]["author"] == "Rohan · Credit Analyst"
+    assert final_sum["recent_comments"][0]["category"] == "Customer 360°"

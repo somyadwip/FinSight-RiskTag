@@ -22,6 +22,16 @@ def _now_iso() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+SEED_FEEDBACK_ROWS: list[tuple[int, str, str, int, str]] = [
+    (5, "Overview & Import", "CSV validation catches missing columns immediately and the KPI cards stay readable.", 1, "Anonymous"),
+    (4, "Invoice Risk", "Plain-English risk reasons and the WhatsApp pre-due check-in save follow-up time.", 0, "Priya · Accounts Lead"),
+    (4, "What-If Simulator", "Seeing the exact minimum partial payment needed to exit High Risk is very helpful on calls.", 1, "Anonymous"),
+    (5, "Customer 360°", "Buyer reliability grades and repeat-order hold checks prevent risky credit extensions.", 0, "Arjun · Credit Desk"),
+    (3, "Payment & Promise Tracker", "Quick-fill presets and the FIFO lump-sum mode speed up posting partial UPI receipts.", 1, "Anonymous"),
+    (5, "Owner Summary & Reports", "Close Friday's Gap priority queue makes Thursday collection calls concrete and actionable.", 0, "Vikram · Business Owner"),
+]
+
+
 def get_configured_database_url() -> str | None:
     """Safely check env var or Streamlit secrets for an external Postgres URL."""
     url = os.environ.get("DATABASE_URL") or os.environ.get("FINSIGHT_DATABASE_URL")
@@ -237,6 +247,17 @@ class FinSightDatabase:
                 created_at TEXT NOT NULL
             )
             """,
+            f"""
+            CREATE TABLE IF NOT EXISTS feedback (
+                id {auto_pk},
+                created_at TEXT NOT NULL,
+                rating INTEGER NOT NULL,
+                category TEXT NOT NULL,
+                comment TEXT DEFAULT '',
+                is_anonymous INTEGER NOT NULL DEFAULT 1,
+                submitted_by TEXT DEFAULT ''
+            )
+            """,
         ]
         with self._connect() as conn:
             cur = conn.cursor()
@@ -258,6 +279,7 @@ class FinSightDatabase:
                         f"INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES ({p}, {p}, {p})",
                         (k, v, now),
                     )
+        self.ensure_feedback_seeded()
 
     def _run_migrations(self, conn: Any) -> None:
         """Apply idempotent schema migrations so older SQLite/Postgres DBs upgrade safely."""
@@ -287,8 +309,27 @@ class FinSightDatabase:
         self.bulk_upsert_invoices(demo_invoice_dicts(), mode="replace", log_action="Loaded initial 19 sample invoices")
         return True
 
+    def ensure_feedback_seeded(self) -> bool:
+        """Seed 6 realistic initial feedback entries if the feedback table is empty."""
+        with self._connect() as conn:
+            row = self._fetchone(conn, "SELECT COUNT(*) AS cnt FROM feedback")
+            if row and int(row["cnt"]) > 0:
+                return False
+            now = _now_iso()
+            p = self._placeholder()
+            cur = conn.cursor()
+            for rating, category, comment, is_anon, submitted_by in SEED_FEEDBACK_ROWS:
+                cur.execute(
+                    f"""
+                    INSERT INTO feedback (created_at, rating, category, comment, is_anonymous, submitted_by)
+                    VALUES ({','.join([p]*6)})
+                    """,
+                    (now, int(rating), category, comment, int(is_anon), submitted_by),
+                )
+        return True
+
     def reset_to_demo(self) -> None:
-        """Reset active invoices, payments, promises, and log to the original 19 demo invoices."""
+        """Reset active invoices, payments, promises, feedback, and log to initial demo state."""
         with self._connect() as conn:
             cur = conn.cursor()
             cur.execute("DELETE FROM payments")
@@ -296,6 +337,8 @@ class FinSightDatabase:
             cur.execute("DELETE FROM invoices")
             cur.execute("DELETE FROM customers")
             cur.execute("DELETE FROM activity_log")
+            cur.execute("DELETE FROM feedback")
+        self.ensure_feedback_seeded()
         self.bulk_upsert_invoices(demo_invoice_dicts(), mode="replace", log_action="Reset workspace to 19 sample invoices")
 
     def clear_all_invoices(self) -> None:
@@ -876,6 +919,106 @@ class FinSightDatabase:
                     """,
                     (key, str(value), now),
                 )
+
+    # ---------- Feedback ----------
+
+    def add_feedback(
+        self,
+        rating: int,
+        category: str,
+        comment: str = "",
+        *,
+        is_anonymous: bool = True,
+        submitted_by: str = "",
+    ) -> dict[str, Any]:
+        """Validate and persist a user feedback entry."""
+        rating_int = int(rating)
+        if rating_int < 1 or rating_int > 5:
+            raise ValueError("Rating must be between 1 and 5 stars.")
+        cat = str(category or "").strip() or "Overall Experience"
+        comment_clean = str(comment or "").strip()
+        anon_flag = 1 if is_anonymous else 0
+        author = "Anonymous" if anon_flag else (str(submitted_by or "").strip() or "Team Member")
+        now = _now_iso()
+        p = self._placeholder()
+        with self._connect() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                f"""
+                INSERT INTO feedback (created_at, rating, category, comment, is_anonymous, submitted_by)
+                VALUES ({','.join([p]*6)})
+                """,
+                (now, rating_int, cat, comment_clean, anon_flag, author),
+            )
+            cur.execute(
+                f"INSERT INTO activity_log (action, details, category, entity_id, created_at) VALUES ({','.join([p]*5)})",
+                ("Submitted user feedback", f"{rating_int}/5 stars on {cat}", "FEEDBACK", cat, now),
+            )
+            latest = self._fetchone(conn, "SELECT * FROM feedback ORDER BY id DESC LIMIT 1")
+            return latest or {
+                "created_at": now,
+                "rating": rating_int,
+                "category": cat,
+                "comment": comment_clean,
+                "is_anonymous": anon_flag,
+                "submitted_by": author,
+            }
+
+    def list_feedback(self, limit: int = 100) -> list[dict[str, Any]]:
+        p = self._placeholder()
+        with self._connect() as conn:
+            return self._fetchall(conn, f"SELECT * FROM feedback ORDER BY id DESC LIMIT {p}", (int(limit),))
+
+    def get_feedback_summary(self) -> dict[str, Any]:
+        """Compute live feedback summary stats and star distribution from SQLite."""
+        rows = self.list_feedback(limit=500)
+        total = len(rows)
+        if total == 0:
+            return {
+                "total_count": 0,
+                "average_rating": 0.0,
+                "positive_count": 0,
+                "positive_pct": 0.0,
+                "distribution": [{"stars": s, "count": 0, "pct": 0.0} for s in range(5, 0, -1)],
+                "recent_comments": [],
+            }
+
+        ratings = [int(r["rating"]) for r in rows]
+        avg = round(sum(ratings) / total, 1)
+        pos_cnt = sum(1 for r in ratings if r >= 4)
+        pos_pct = round(pos_cnt / total * 100.0, 1)
+        dist = []
+        for star in range(5, 0, -1):
+            cnt = sum(1 for r in ratings if r == star)
+            dist.append({"stars": star, "count": cnt, "pct": round(cnt / total * 100.0, 1)})
+
+        recent_comments = []
+        for r in rows:
+            txt = str(r.get("comment") or "").strip()
+            if not txt:
+                continue
+            anon = bool(int(r.get("is_anonymous") if r.get("is_anonymous") is not None else 1))
+            recent_comments.append(
+                {
+                    "id": r.get("id"),
+                    "created_at": r.get("created_at", ""),
+                    "rating": int(r["rating"]),
+                    "category": str(r.get("category") or "Overall Experience"),
+                    "comment": txt,
+                    "author": "Anonymous" if anon else (str(r.get("submitted_by") or "").strip() or "Team Member"),
+                }
+            )
+            if len(recent_comments) >= 3:
+                break
+
+        return {
+            "total_count": total,
+            "average_rating": avg,
+            "positive_count": pos_cnt,
+            "positive_pct": pos_pct,
+            "distribution": dist,
+            "recent_comments": recent_comments,
+        }
 
     # ---------- Backup & Restore ----------
 

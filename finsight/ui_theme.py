@@ -162,12 +162,18 @@ def build_css(_theme_mode: str = "dark") -> str:
             line-height: 1.4;
         }}
 
-        /* Non-truncating Responsive 4-Column KPI Grid */
+        /* Non-truncating Responsive 3- & 4-Column KPI Grids */
         .fs-kpi-grid-4 {{
             display: grid;
             grid-template-columns: repeat(4, minmax(0, 1fr));
             gap: 0.85rem;
             margin-bottom: 1rem;
+        }}
+        .fs-kpi-grid-3 {{
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 0.72rem;
+            margin-bottom: 0.9rem;
         }}
         .fs-kpi {{
             background: {t['surface']};
@@ -268,6 +274,70 @@ def build_css(_theme_mode: str = "dark") -> str:
             white-space: nowrap;
         }}
 
+        /* Feedback Rating & Summary Styling */
+        .st-key-fb_stars [data-testid="stFeedback"] button[aria-pressed="true"],
+        .st-key-fb_stars [data-testid="stFeedback"] svg {{
+            color: {t['amber']} !important;
+        }}
+        .fs-star-readout {{
+            font-size: 0.86rem;
+            color: {t['text_muted']};
+            margin-top: 0.2rem;
+            margin-bottom: 0.65rem;
+        }}
+        .fs-star-gold {{
+            color: {t['amber']};
+            letter-spacing: 0.06em;
+        }}
+        .fs-dist-row {{
+            display: grid;
+            grid-template-columns: 44px 1fr 68px;
+            align-items: center;
+            gap: 0.6rem;
+            margin-bottom: 0.45rem;
+            font-size: 0.82rem;
+            color: {t['text']};
+        }}
+        .fs-dist-track {{
+            height: 9px;
+            background: {t['border']};
+            border-radius: 999px;
+            overflow: hidden;
+        }}
+        .fs-dist-fill {{
+            height: 100%;
+            background: {t['primary']};
+            border-radius: 999px;
+        }}
+        .fs-dist-pct {{
+            text-align: right;
+            font-variant-numeric: tabular-nums;
+            color: {t['text_muted']};
+            font-size: 0.78rem;
+        }}
+        .fs-fb-comment {{
+            background: rgba(11, 18, 32, 0.55);
+            border: 1px solid {t['border']};
+            border-radius: 8px;
+            padding: 0.65rem 0.8rem;
+            margin-bottom: 0.5rem;
+        }}
+        .fs-fb-meta {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 0.4rem;
+            font-size: 0.75rem;
+            color: {t['text_muted']};
+            margin-bottom: 0.28rem;
+        }}
+        .fs-fb-text {{
+            font-size: 0.83rem;
+            color: {t['text']};
+            line-height: 1.4;
+        }}
+
         footer {{ visibility: hidden; }}
         #MainMenu {{ visibility: hidden; }}
 
@@ -275,7 +345,7 @@ def build_css(_theme_mode: str = "dark") -> str:
             .fs-kpi-grid-4 {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
         }}
         @media (max-width: 560px) {{
-            .fs-kpi-grid-4 {{ grid-template-columns: 1fr; }}
+            .fs-kpi-grid-4, .fs-kpi-grid-3 {{ grid-template-columns: 1fr; }}
             .fs-page-title {{ font-size: 1.28rem; }}
         }}
     </style>
@@ -334,7 +404,7 @@ def render_badge_html(risk: str, *, partial_paid: bool = False) -> str:
 
 def render_kpi_grid_html(cards: list[tuple[str, str, str, str]], cols: int = 4) -> str:
     """Render a non-truncating KPI grid. cards: list of (label, value, foot, color_class)."""
-    del cols
+    grid_cls = "fs-kpi-grid-3" if cols == 3 else "fs-kpi-grid-4"
     items = []
     for card in cards:
         label, value, foot, color = card[:4]
@@ -345,4 +415,4 @@ def render_kpi_grid_html(cards: list[tuple[str, str, str, str]], cols: int = 4) 
             f'<div class="fs-kpi-foot">{esc(foot)}</div>'
             f'</div>'
         )
-    return f'<div class="fs-kpi-grid-4">{"".join(items)}</div>'
+    return f'<div class="{grid_cls}">{"".join(items)}</div>'
